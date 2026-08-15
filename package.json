@@ -1,0 +1,77 @@
+{
+  "name": "@predictasiax/api",
+  "version": "1.1.0",
+  "description": "Official TypeScript SDK for the PredictAsiaX Trader Track API — Web3-native prediction markets. REST + WebSocket, HMAC signing, Polymarket-compatible.",
+  "keywords": [
+    "predictasiax",
+    "pax",
+    "prediction-market",
+    "trading-api",
+    "web3",
+    "hmac",
+    "polymarket-compatible",
+    "typescript",
+    "sdk",
+    "websocket"
+  ],
+  "license": "MIT",
+  "author": "PredictAsiaX <support@predictasiax.com>",
+  "homepage": "https://predictasiax.com/developer",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/predictasiax/pax-typescript-sdk.git"
+  },
+  "bugs": {
+    "url": "https://github.com/predictasiax/pax-typescript-sdk/issues"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "type": "module",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "require": "./dist/index.cjs"
+    }
+  },
+  "sideEffects": false,
+  "files": [
+    "dist",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "peerDependencies": {
+    "ws": "^8.16.0"
+  },
+  "peerDependenciesMeta": {
+    "ws": { "optional": true }
+  },
+  "scripts": {
+    "build": "tsup src/index.ts --format esm,cjs --dts --clean --sourcemap",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint src tests --ext .ts",
+    "prepublishOnly": "npm run test && npm run build"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "@types/ws": "^8.5.10",
+    "@typescript-eslint/eslint-plugin": "^7.0.0",
+    "@typescript-eslint/parser": "^7.0.0",
+    "eslint": "^8.57.0",
+    "tsup": "^8.0.0",
+    "typescript": "^5.3.0",
+    "vitest": "^1.2.0",
+    "ws": "^8.16.0"
+  }
+}
