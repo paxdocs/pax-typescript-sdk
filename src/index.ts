@@ -2,7 +2,7 @@
  * @predictasiax/api — Official TypeScript SDK for the PredictAsiaX Trader Track API.
  *
  * Web3-native prediction market REST + WebSocket client.
- * Polymarket-compatible HMAC 5-header signing.
+ * HMAC 5-header signing (30-second timestamp skew, base64 signature, timestamp+method+path+body message).
  *
  * Docs: https://docs.predictasiax.com
  * Repository: https://github.com/predictasiax/pax-typescript-sdk
@@ -10,7 +10,7 @@
  * @example
  *     import { PaxClient } from "@predictasiax/api";
  *
- *     const pax = new PaxClient({ apiKey: "sk_test_...", env: "sandbox" });
+ *     const pax = new PaxClient({ apiKey: "sk_live_..." });  // tier flag on key = sandbox vs production capability
  *
  *     // Resource-oriented API
  *     const account = await pax.account.retrieve();
@@ -27,6 +27,10 @@
 // Client
 export { PaxClient, VERSION } from "./client.js";
 export type { PaxClientOptions } from "./client.js";
+
+// Builder ref helper (Wave-2b 2026-09-08)
+export { attachRef, clearRef } from "./attach-ref.js";
+export type { AttachRefOptions, AttachRefResult } from "./attach-ref.js";
 
 // HTTP + Options
 export type { HttpClientOptions } from "./http.js";
@@ -80,13 +84,21 @@ export type {
 export { TemplatesResource } from "./resources/templates.js";
 export type { ListTemplatesParams } from "./resources/templates.js";
 export { OrdersResource } from "./resources/orders.js";
-export type { PlaceOrderParams, ListOrdersParams } from "./resources/orders.js";
+export type {
+  PlaceOrderParams, ListOrdersParams,
+  BatchOrderResultItem, BatchCancelResultItem,
+  BatchOrderSummary, BatchOrdersResult, BatchCancelResult,
+} from "./resources/orders.js";
+export { FeesResource } from "./resources/fees.js";
+export type { FeeEstimateParams, FeeEstimate } from "./resources/fees.js";
+export { AuditResource } from "./resources/audit.js";
+export type { AuditStatus, AuditBatch, AuditEvent, MerkleProof } from "./resources/audit.js";
 export { AccountResource } from "./resources/account.js";
 export type { ListTradesParams } from "./resources/account.js";
 export { KeysResource } from "./resources/keys.js";
 export type { CreateKeyParams } from "./resources/keys.js";
-export { SandboxResource } from "./resources/sandbox.js";
-export type { MockOracleParams } from "./resources/sandbox.js";
+export { SandboxResource, SandboxKeysResource, ApplyResource } from "./resources/sandbox.js";
+export type { SandboxKeyMintParams, ApplyCreateParams } from "./resources/sandbox.js";
 export { GrantsResource } from "./resources/grants.js";
 
 // Domain types
@@ -117,9 +129,11 @@ export type {
   Position,
   ApiKey,
   KeyScope,
-  FaucetResult,
-  ResetResult,
-  MockOracleResult,
+  Tier,
+  TierLimits,
+  SandboxKeyResult,
+  ApplicationResult,
+  ApplicationStatus,
   HealthStatus,
   // Grants
   TokenGrant,

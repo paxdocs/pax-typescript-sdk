@@ -1,5 +1,128 @@
-# Changelog
+# @predictasiax/api Changelog
 
+## v2.5.0 — 2026-09-26
+
+**Auth positioning correction + API 2.6.1 compatibility notice.** Content-only release — no wire-format changes vs v2.4.0. All 61 tests unchanged.
+
+### Compatibility
+- **Compatible with** PredictAsiaX Trader Track API **v2.5.0 → v2.6.1** (69 paths / 76 operations, current REST surface at docs.predictasiax.com/openapi).
+- No breaking changes since v2.2.0. All resources added in v2.3.0 / v2.4.0 remain shipped and stable in v2.5.0.
+
+### Changed — README auth positioning
+- Repositioned **Bearer `sk_live_*` as the standard path** (formerly listed as "Option 1: API Key" with `X-Api-Key`-first framing). Bearer is what 100% of standard integrations should use.
+- **HMAC section demoted to enterprise-only** — clarified that HMAC signing requires ops provisioning of the signing secret and that submitting HMAC credentials without provisioning returns `401 AUTH_INVALID`. Standard integrations should not attempt HMAC.
+- **OAuth 2.1 + PKCE** promoted to a proper `#2` section (was buried at `#3` "Bearer token — browser / mobile").
+- Corrected package description away from "HMAC 5-header signing" as headline feature → Bearer-first framing.
+
+### Notes on wire format (unchanged in this release)
+- HMAC header prefix on-wire is still `POLY_*` — backend accepts this as a legacy alias for the canonical `PAX_*` prefix (which the docs and Portal both document as the canonical form). A future SDK release will emit `PAX_*` by default; both prefixes will be accepted server-side indefinitely for backward compat.
+- `X-Api-Key` header is still emitted alongside `Authorization: Bearer` for the api-key auth path — legacy compat, no plan to remove.
+
+### CHANGELOG gap acknowledgment
+v2.3.0 and v2.4.0 shipped on npm without changelog entries. The additive resource surface accumulated in those versions (Merkle audit resource, batch orders, fee estimate — see v2.1.0 / v2.2.0 above for the surface added just before that gap) remains stable in v2.5.0.
+
+---
+
+## v2.2.0 — 2026-09-05
+
+**Trust Layer — public Merkle verifier.**
+
+### Added
+- **`pax.audit`** — new resource for the public no-auth verifier surface. Any
+  third party (auditor / investor / external verifier) can independently
+  reconstruct the hash-chained event log + Merkle batches + R2 anchors without
+  trusting the PAX API at all.
+  - **`pax.audit.status()`** — live counts: total events, batches, anchored,
+    anchor lag, publisher mode.
+  - **`pax.audit.latestBatch()`** — most recent Merkle batch metadata.
+  - **`pax.audit.getBatch(batchNum)`** — inspect any historical batch.
+  - **`pax.audit.getEvent(seq)`** — inspect one event (payload, event_hash,
+    prev_event_hash — full hash-chain surface).
+  - **`pax.audit.getProof(seq)`** — Merkle inclusion proof (sibling hashes)
+    proving the event is in its batch's `merkle_root`. Algo: OpenZeppelin
+    sorted-pair sha256 — Solidity-compatible for on-chain verification.
+  - **`pax.audit.getAnchor(batchNum)`** — resolve to external anchor URL
+    (R2 signed payload) for out-of-band verification.
+  - **`AuditResource.verifyProof(leaf, root, proof)`** — Node-side local
+    verification helper.
+  - **`AuditResource.verifyProofAsync(leaf, root, proof)`** — WebCrypto
+    variant for browsers / edge runtimes.
+- **New types**: `AuditStatus`, `AuditBatch`, `AuditEvent`, `MerkleProof`.
+
+### Why this matters
+Polymarket and OPINION Labs both publish smart-contract audit PDFs, but
+neither exposes a live public verifier over their operational ledger. PAX now
+does — auditors can chain-verify every fill without contacting PAX support.
+
+## v2.1.0 — 2026-09-05
+## v2.1.0 — 2026-09-05
+
+**Polymarket-parity + surpass surface.**
+
+### Added
+- **`pax.orders.placeBatch(orders)`** — POST `/v1/orders/batch`, up to 25 orders
+  per request, sequential CLOB processing, per-item results + summary.
+  Batch cap env-tunable server-side (BATCH_ORDERS_MAX default 25).
+- **`pax.orders.cancelBatch(orderIds)`** — DELETE `/v1/orders/batch`, up to 50
+  cancels per request. Same shape as `placeBatch`.
+- **`pax.fees`** namespace — new `FeesResource`:
+  - **`pax.fees.estimate(params)`** — GET `/v1/fees/estimate`, pre-trade 5-actor
+    split preview. Returns identical `fee` block shape as post-trade responses.
+- **New types**: `BatchOrderResultItem`, `BatchCancelResultItem`, `BatchOrderSummary`,
+  `BatchOrdersResult`, `BatchCancelResult`, `FeeEstimateParams`, `FeeEstimate`.
+- Auto Idempotency-Key is generated for batch POST/DELETE (server middleware
+  requires it globally on `/v1/*` mutations).
+
+### Retained
+- All v2.0.0 resources unchanged — batch is additive.
+- Single-order `pax.orders.place` / `.cancel` continue to work; use them for
+  latency-sensitive single-order flows where batch would add serialization.
+
+## v2.0.0 — 2026-09-05
+## v2.0.0 — 2026-09-05
+
+**Aligned with PAX API v2.0.0 (`https://api.predictasiax.com/v1`).**
+
+### Breaking changes
+
+- **Base URL**: `production` env now targets `https://api.predictasiax.com/v1`
+  (was `https://predictasiax.com/api`). Update any hardcoded `baseUrl`
+  overrides.
+- **Sandbox is a tier, not a separate host**: `env: "sandbox"` now resolves
+  to the same canonical origin as `env: "production"`. Capability is scoped
+  by the `tier` flag on the key.
+- **Removed sandbox subroutes**: `pax.sandbox.faucet()`, `.reset()`, and
+  `.mockOracle()` are gone (endpoints were retired). Use `pax.sandboxKeys.mint()`
+  to get a `tier=self_serve` key with $10/order + $100/day notional caps —
+  fills are simulated at mid-price against live orderbook state.
+- **Removed types**: `FaucetResult`, `ResetResult`, `MockOracleResult`,
+  `MockOracleParams`.
+
+### Added
+
+- **`pax.sandboxKeys`** — `POST /v1/sandbox-keys` self-serve mint. Anonymous,
+  per-IP quota. Returns an `sk_live_*` key tagged `tier=self_serve` with
+  `{ max_order_usdt: 10, daily_notional_usdt: 100 }` limits and 30-day expiry.
+- **`pax.apply`** — Builder track applications:
+  - `pax.apply.create({ track, org?, email?, url?, description? })` — 20 tracks
+    supported (genesis / self_serve / rfb-* / data / app / agent / distribution
+    / market / liquidity / oracle / reviewer / operator / institutional).
+    Self-serve + RFB tracks auto-provision a key on submit; genesis +
+    institutional queue for human review.
+  - `pax.apply.retrieve(applicationCode)` — status lookup.
+- **New types**: `Tier`, `TierLimits`, `SandboxKeyResult`, `ApplicationResult`,
+  `ApplicationStatus`, `SandboxKeyMintParams`, `ApplyCreateParams`.
+- **`SandboxKeysResource`** + **`ApplyResource`** exported at top-level for
+  advanced instantiation.
+
+### Retained
+
+- All other resources (`pax.markets`, `pax.orders`, `pax.account`, `pax.keys`,
+  `pax.templates`, `pax.grants`) — API contracts unchanged.
+- HMAC signing (Polymarket-compatible 5-header pattern), auto Idempotency-Key
+  on writes, isomorphic WebSocket, retry with backoff, error hierarchy.
+
+## v1.1.0 — 2026-08-11
 All notable changes to `@predictasiax/api` are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [1.1.0] — 2026-08-11

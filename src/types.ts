@@ -196,25 +196,62 @@ export interface ApiKey {
   secret?: string;
 }
 
-// ── Sandbox ─────────────────────────────────────────────────────────────────
-export interface FaucetResult {
-  asset: string;
-  amount: Decimal;
-  balance_free: Decimal;
-  balance_reserved?: Decimal;
+// ── Sandbox self-serve mint + Builder applications ─────────────────────────
+export type Tier =
+  | "self_serve"
+  | "verified"
+  | "trade_capped"
+  | "trade_full"
+  | "genesis"
+  | "partner";
+
+export interface TierLimits {
+  max_order_usdt: number;
+  daily_notional_usdt: number;
 }
 
-export interface ResetResult {
-  balance_free: Decimal;
-  asset: string;
-  positions_cleared?: number;
-  orders_cancelled?: number;
+/** Response body of POST /v1/sandbox-keys. `api_key` shown ONCE. */
+export interface SandboxKeyResult {
+  ok: true;
+  key_id: number;
+  key_prefix: string;
+  api_key: string;               // sk_live_... — SAVE IMMEDIATELY, never returned again
+  user_id: string;
+  org_name: string;
+  tier: Tier;                    // "self_serve" on this endpoint
+  expires_at: string;            // ISO 8601
+  expires_at_ms?: number;
+  limits: TierLimits;
+  docs?: string;
 }
 
-export interface MockOracleResult {
-  market_id: string;
-  winning_outcome_id: string;
-  settled_at_ms: number;
+/**
+ * Response body of POST /v1/apply. For auto-approve tracks (self_serve, rfb-*,
+ * etc.), `api_key` is populated and shown ONCE. For review tracks (genesis,
+ * institutional), `api_key` is null and a human review is scheduled.
+ */
+export interface ApplicationResult {
+  ok: true;
+  application_code: string;
+  track: string;
+  status: "auto_approved" | "pending_review";
+  auto_provisioned: boolean;
+  /** Present only when auto_provisioned=true — SAVE IMMEDIATELY. */
+  api_key?: string;
+  key_prefix?: string;
+  user_id?: string;
+  next_step?: string;
+}
+
+/** Response body of GET /v1/apply/{code} — status lookup. */
+export interface ApplicationStatus {
+  ok: true;
+  application_code: string;
+  track: string;
+  status: "auto_approved" | "pending_review" | "approved" | "rejected";
+  auto_provisioned: boolean;
+  reviewed_at?: string | null;
+  reviewer_note?: string | null;
 }
 
 // ── Health ──────────────────────────────────────────────────────────────────

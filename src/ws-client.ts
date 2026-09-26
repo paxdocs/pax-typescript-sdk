@@ -14,7 +14,7 @@
  *     on the first connect failure (before entering the reconnect loop).
  *
  * @example
- *     const ws = new PaxWSClient({ apiKey: "sk_test_...", env: "sandbox",
+ *     const ws = new PaxWSClient({ apiKey: "sk_live_...",
  *       subscribeOnConnect: ["fast_tick", "account"] });
  *     ws.on("fast_tick", (e) => console.log(e));
  *     await ws.connect();
@@ -25,12 +25,13 @@
 
 import type { Env } from "./types.js";
 
+// Same WSS endpoint for all envs — sandbox is a tier on the key, not a host.
 const ENV_URLS: Record<string, string> = {
   production: "wss://predictasiax.com/ws",
-  prod: "wss://predictasiax.com/ws",
-  live: "wss://predictasiax.com/ws",
-  sandbox: "wss://sandbox.predictasiax.com/ws",
-  test: "wss://sandbox.predictasiax.com/ws",
+  prod:       "wss://predictasiax.com/ws",
+  live:       "wss://predictasiax.com/ws",
+  sandbox:    "wss://predictasiax.com/ws",
+  test:       "wss://predictasiax.com/ws",
 };
 
 export interface WsEvent {

@@ -6,8 +6,9 @@ import {
   PaxWrongEnvKeyError,
 } from "../src/index.js";
 
-const SANDBOX_BASE = "https://sandbox.predictasiax.com/api";
-const PROD_BASE = "https://predictasiax.com/api";
+// v2 API: sandbox is a tier on production — all env aliases resolve to the same host.
+const SANDBOX_BASE = "https://api.predictasiax.com/v1";
+const PROD_BASE = "https://api.predictasiax.com/v1";
 
 function mockFetch(status: number, body: unknown, extraHeaders: Record<string, string> = {}): typeof globalThis.fetch {
   return vi.fn(async () => {
@@ -88,14 +89,18 @@ describe("PaxClient — errors", () => {
     await expect(c.health()).rejects.toThrow(PaxWrongEnvKeyError);
   });
 
-  it("SANDBOX_ONLY on prod faucet throws", async () => {
+  it("SANDBOX_ONLY on tier-mismatched request throws", async () => {
+    // v2: sandbox is a tier flag on the key, not a separate host. The
+    // SANDBOX_ONLY error code fires when a self_serve-tier key attempts an
+    // operation that requires a production tier (e.g. an over-cap trade or
+    // a route that requires tier=verified or higher).
     const fetch = mockFetch(404, {
       ok: false,
-      error: { code: "SANDBOX_ONLY", message: "sandbox only" },
+      error: { code: "SANDBOX_ONLY", message: "requires higher tier" },
       meta: { request_id: "req_xyz" },
     });
     const c = new PaxClient({ apiKey: "sk_live_ABC", env: "production", maxRetries: 1, fetch });
-    await expect(c.sandbox.faucet()).rejects.toThrow(PaxSandboxOnlyError);
+    await expect(c.health()).rejects.toThrow(PaxSandboxOnlyError);
   });
 
   it("400 TEMPLATE_PARAMS_INVALID carries details", async () => {

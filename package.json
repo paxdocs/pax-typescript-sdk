@@ -1,7 +1,7 @@
 {
   "name": "@predictasiax/api",
-  "version": "1.1.0",
-  "description": "Official TypeScript SDK for the PredictAsiaX Trader Track API — Web3-native prediction markets. REST + WebSocket, HMAC signing, Polymarket-compatible.",
+  "version": "2.5.0",
+  "description": "Official TypeScript SDK for the PredictAsiaX Trader Track API \u2014 Asia-native prediction market exchange. REST + WebSocket + HMAC 5-header signing + deterministic market IDs + envelope response + public Merkle audit-proof helper.",
   "keywords": [
     "predictasiax",
     "pax",
@@ -9,10 +9,12 @@
     "trading-api",
     "web3",
     "hmac",
-    "polymarket-compatible",
     "typescript",
     "sdk",
-    "websocket"
+    "websocket",
+    "prediction-markets",
+    "merkle-proof",
+    "asia"
   ],
   "license": "MIT",
   "author": "PredictAsiaX <support@predictasiax.com>",
@@ -52,7 +54,9 @@
     "ws": "^8.16.0"
   },
   "peerDependenciesMeta": {
-    "ws": { "optional": true }
+    "ws": {
+      "optional": true
+    }
   },
   "scripts": {
     "build": "tsup src/index.ts --format esm,cjs --dts --clean --sourcemap",

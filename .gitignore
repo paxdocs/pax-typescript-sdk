@@ -3,3 +3,7 @@ dist/
 *.log
 .DS_Store
 .env
+
+# backup files from in-place edits (e.g. sanitize passes, safe wrappers)
+*.bak*
+.bak_*/

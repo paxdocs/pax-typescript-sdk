@@ -1,6 +1,6 @@
 # @predictasiax/api
 
-Official TypeScript / JavaScript SDK for the **PredictAsiaX Trader Track API** — Web3-native prediction markets, REST + WebSocket, Polymarket-compatible HMAC signing.
+Official TypeScript / JavaScript SDK for the **PredictAsiaX Trader Track API** — Web3-native prediction markets, REST + WebSocket, Bearer `sk_live_*` auth (HMAC 5-header available for enterprise-provisioned partners), deterministic market IDs, envelope response, public Merkle audit chain.
 
 [![npm](https://img.shields.io/npm/v/@predictasiax/api.svg)](https://www.npmjs.com/package/@predictasiax/api)
 [![docs](https://img.shields.io/badge/docs-docs.predictasiax.com-blue)](https://docs.predictasiax.com)
@@ -34,20 +34,19 @@ Node.js **≥ 18** required (native `fetch`). Also works in Bun 1.0+, Deno, Clou
 ```ts
 import { PaxClient } from "@predictasiax/api";
 
-const pax = new PaxClient({
-  apiKey: process.env.PAX_TEST_KEY!,
-  env: "sandbox",
-});
+// 1. Mint an anonymous sandbox key (30 sec, no email, tier=self_serve)
+const bootstrap = new PaxClient({ apiKey: "anonymous" });
+const key = await bootstrap.sandboxKeys.mint({ orgName: "my-app" });
+console.log("Save this once:", key.api_key);  // sk_live_...
 
-// Sandbox top-up
-const balance = await pax.sandbox.faucet();
-console.log(balance.balance_free, balance.asset);
+// 2. Use the key
+const pax = new PaxClient({ apiKey: key.api_key });
 
 // Discovery
 const templates = await pax.templates.list({ category: "crypto", marketType: "fast" });
 const markets = await pax.markets.list({ category: "crypto", limit: 5 });
 
-// Trade
+// Trade (capped at $10/order + $100/day on self_serve tier)
 const order = await pax.orders.place({
   marketId: markets.data[0].id,
   outcomeId: markets.data[0].outcomes[0].id,
@@ -64,59 +63,81 @@ More runnable examples: [`examples/`](./examples).
 
 ## Authentication
 
-Three modes, auto-detected from your constructor arguments.
+Three modes, auto-detected from your constructor arguments. **Bearer `sk_live_*` is the standard path for the vast majority of integrations** — read-only aggregators, creator profiles, automated trading, agent frameworks. HMAC 5-header signing is available to enterprise-provisioned partners (contact ops for the signing secret); it is not required for standard use.
 
-### 1. API Key (`sk_test_*` / `sk_live_*`)
+### 1. Bearer `sk_live_*` (standard — start here)
 
-Simplest — good for read-only + basic trading.
-
-```ts
-const pax = new PaxClient({ apiKey: "sk_test_...", env: "sandbox" });
-```
-
-Sent as `X-Api-Key` header. Wrong-env keys (using `sk_test_` on prod, or vice versa) reject with `PaxWrongEnvKeyError`.
-
-### 2. HMAC signing (Polymarket-compatible)
-
-Recommended for production trading — signature guards against replay and MITM.
+The canonical path. Capability is scoped by the `tier` flag on the key
+(`self_serve` for sandbox testing with $10/$100 caps; `read_live` /
+`trade_capped` / `trade_full` / `genesis` / `partner` for production).
 
 ```ts
-const pax = new PaxClient({
-  apiKey: "sk_live_ABC",
-  secret: "your-64-char-secret",
-  passphrase: "your-passphrase",
-  env: "production",
-});
+const pax = new PaxClient({ apiKey: "sk_live_..." });
 ```
 
-Sent as five `POLY_ACCESS_KEY` / `POLY_TIMESTAMP` / `POLY_PASSPHRASE` / `POLY_SIGNATURE` headers. Server accepts a ±30 s clock skew — sync your machine via NTP.
+Sent as `Authorization: Bearer sk_live_...` header (the legacy `X-Api-Key`
+header is still accepted for backward compat). Tier-mismatched operations
+reject with `PaxWrongEnvKeyError`.
 
-### 3. Bearer token (browser / mobile)
+### 2. OAuth 2.1 bearer token (hosted apps on behalf of a PAX user)
 
-Session-based, obtained via your own login flow.
+Session-based, obtained via `connect.predictasiax.com` OAuth 2.1 + PKCE S256.
+Use for third-party apps acting on behalf of an end user.
 
 ```ts
 const pax = new PaxClient({ bearerToken: "eyJ...", env: "production" });
 ```
 
-Sent as `Authorization: Bearer <token>` header.
+Sent as `Authorization: Bearer <token>` header — same wire path as the
+`sk_live_*` bearer, differentiated by token format.
+
+### 3. HMAC 5-header (enterprise / ops-provisioned)
+
+Reserved for enterprise partners who need per-request replay guards on top of
+the transport-layer HTTPS. Requires ops provisioning of the HMAC signing
+secret into the server's KV store; any HMAC-shaped credential submitted
+without provisioning returns `401 AUTH_INVALID` with a directive to use
+Bearer. Not required for standard integrations.
+
+```ts
+const pax = new PaxClient({
+  apiKey: "sk_live_ABC",
+  secret: "your-64-char-secret",     // provisioned by ops
+  passphrase: "your-passphrase",     // provisioned by ops
+  env: "production",
+});
+```
+
+Signed with the 5-header pattern. Canonical header prefix is `PAX_*`
+(`PAX_ACCESS_KEY` / `PAX_TIMESTAMP` / `PAX_PASSPHRASE` / `PAX_SIGNATURE`);
+the legacy `POLY_*` prefix is still accepted server-side for backward compat
+and is the format this SDK currently emits — a `PAX_*`-emitting client is
+planned in a future SDK release. Server accepts ±30 s clock skew — sync your
+machine via NTP.
 
 ---
 
 ## Environments
 
-| `env`         | Base URL                                   |
-|---------------|--------------------------------------------|
-| `production`  | `https://predictasiax.com/api`             |
-| `sandbox`     | `https://sandbox.predictasiax.com/api`     |
+All `env` values resolve to the same canonical origin — sandbox is a *tier*
+on the production API (`tier=self_serve` on the key), not a separate host.
+This lets you promote a sandbox integration to production by upgrading the
+key's tier — no code changes, no host switch.
 
-Aliases: `prod` / `live` → production, `test` → sandbox. Override completely with `baseUrl`.
+| `env`                    | Base URL                              |
+|--------------------------|---------------------------------------|
+| `production` (default)   | `https://api.predictasiax.com/v1`     |
+| `sandbox`                | `https://api.predictasiax.com/v1`     |
 
-Sandbox has:
-- Unlimited test USDT via `pax.sandbox.faucet()`
-- State reset via `pax.sandbox.reset()`
-- Forced settlement via `pax.sandbox.mockOracle({ marketId, winningOutcomeId })`
-- Auto-recycled evergreen markets (BTC 60 s, ETH 1 h, election, IPL)
+Override completely with `baseUrl`. WebSocket: `wss://predictasiax.com/ws`
+for every env.
+
+Sandbox tier (`tier=self_serve`) enforces:
+- `$10` per-order notional cap
+- `$100` daily notional cap
+- Simulated fills at mid-price against live orderbook state
+- Same auth, same endpoints, same envelope shape as production
+- 30-day key expiry, refreshable via `pax.sandboxKeys.mint()`
 - 10× higher rate limits, 90-day key expiry
 
 ---
@@ -205,10 +226,15 @@ const { id, secret, scopes } = await pax.keys.create({
 await pax.keys.list();
 await pax.keys.revoke(id);
 
-// Sandbox helpers (throw PaxSandboxOnlyError on prod)
-await pax.sandbox.faucet();
-await pax.sandbox.reset();
-await pax.sandbox.mockOracle({ marketId: "m_abc", winningOutcomeId: "yes" });
+// Sandbox mint + Builder applications (anonymous, no auth required)
+const key = await pax.sandboxKeys.mint({ orgName: "my-app" });
+console.log("sk_live_ tier=self_serve:", key.api_key);  // shown ONCE
+
+const app = await pax.apply.create({ track: "rfb-telegram-bot", org: "my-team" });
+if (app.auto_provisioned) console.log("Auto-approved:", app.api_key);
+else                      console.log("Pending review, code:", app.application_code);
+
+const status = await pax.apply.retrieve(app.application_code);
 ```
 </details>
 
@@ -344,8 +370,7 @@ Tune with `maxRetries` on either the client or per-request.
 import { PaxWSClient } from "@predictasiax/api";
 
 const ws = new PaxWSClient({
-  apiKey: process.env.PAX_TEST_KEY!,
-  env: "sandbox",
+  apiKey: process.env.PAX_API_KEY!,
   subscribeOnConnect: ["fast_tick", "trade_executed", "account"],
 });
 

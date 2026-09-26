@@ -22,14 +22,17 @@ import type { Env } from "./types.js";
 import { chainSignals, mergeHeaders, type RequestOptions } from "./request-options.js";
 import { runWithRetry } from "./retry.js";
 
-export const VERSION = "1.0.0";
+export const VERSION = "2.2.0";
 
+// Sandbox is a tier on production (tier=self_serve on the key), not a separate host.
+// All env aliases resolve to the same canonical origin — capability is scoped by
+// the key's tier flag, enforced server-side.
 const ENV_URLS: Record<string, string> = {
-  production: "https://predictasiax.com/api",
-  prod: "https://predictasiax.com/api",
-  live: "https://predictasiax.com/api",
-  sandbox: "https://sandbox.predictasiax.com/api",
-  test: "https://sandbox.predictasiax.com/api",
+  production: "https://api.predictasiax.com/v1",
+  prod:       "https://api.predictasiax.com/v1",
+  live:       "https://api.predictasiax.com/v1",
+  sandbox:    "https://api.predictasiax.com/v1",
+  test:       "https://api.predictasiax.com/v1",
 };
 
 const DEFAULT_TIMEOUT_MS = 30_000;

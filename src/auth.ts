@@ -1,5 +1,5 @@
 /**
- * HMAC signing helpers — Polymarket-compatible 5-header pattern.
+ * HMAC signing helpers — 5-header pattern with PAX-ADDRESS, PAX-TIMESTAMP, PAX-NONCE, PAX-SIGNATURE plus Content-Type.
  *
  * Signature construction:
  *     message   = timestamp_ms + method_upper + path_with_query + body

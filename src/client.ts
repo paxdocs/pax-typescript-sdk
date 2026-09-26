@@ -13,7 +13,11 @@
  * @example
  *     import { PaxClient } from "@predictasiax/api";
  *
- *     const pax = new PaxClient({ apiKey: "sk_test_...", env: "sandbox" });
+ *     // Mint an anonymous sandbox key first (30 sec, no email):
+ *     //   curl -X POST https://api.predictasiax.com/v1/sandbox-keys \
+ *     //        -H 'Content-Type: application/json' -d '{"org_name":"my-app"}'
+ *     //   → { api_key: "sk_live_...", tier: "self_serve", ... }
+ *     const pax = new PaxClient({ apiKey: "sk_live_..." });
  *     const account = await pax.account.retrieve();
  *
  *     for await (const market of pax.markets.list({ category: "crypto" })) {
@@ -30,11 +34,14 @@
 import { HttpClient, type HttpClientOptions, VERSION as HTTP_VERSION } from "./http.js";
 import { APIPromise } from "./api-promise.js";
 import { AccountResource } from "./resources/account.js";
+import { AuditResource } from "./resources/audit.js";
+import { FeesResource } from "./resources/fees.js";
 import { GrantsResource } from "./resources/grants.js";
 import { KeysResource } from "./resources/keys.js";
 import { MarketsResource } from "./resources/markets.js";
 import { OrdersResource } from "./resources/orders.js";
-import { SandboxResource } from "./resources/sandbox.js";
+import { ApplyResource, SandboxKeysResource, SandboxResource } from "./resources/sandbox.js";
+import { SettleResource } from "./resources/settle.js";
 import { TemplatesResource } from "./resources/templates.js";
 import type { RequestOptions } from "./request-options.js";
 import type { Envelope, HealthStatus } from "./types.js";
@@ -50,8 +57,13 @@ export class PaxClient {
   readonly orders: OrdersResource;
   readonly account: AccountResource;
   readonly keys: KeysResource;
-  readonly sandbox: SandboxResource;
+  readonly sandbox: SandboxResource;         // legacy namespace, kept for import compat
+  readonly sandboxKeys: SandboxKeysResource; // POST /v1/sandbox-keys
+  readonly apply: ApplyResource;             // POST /v1/apply + GET /v1/apply/{code}
   readonly grants: GrantsResource;
+  readonly fees: FeesResource;               // v2.1+: GET /v1/fees/estimate
+  readonly audit: AuditResource;             // v2.2+: public Merkle chain verifier (no-auth)
+  readonly settle: SettleResource;           // v2.4+: claim accrued fee revenue
 
   constructor(opts: PaxClientOptions) {
     this._http = new HttpClient(opts);
@@ -61,7 +73,12 @@ export class PaxClient {
     this.account = new AccountResource(this._http);
     this.keys = new KeysResource(this._http);
     this.sandbox = new SandboxResource(this._http);
+    this.sandboxKeys = new SandboxKeysResource(this._http);
+    this.apply = new ApplyResource(this._http);
     this.grants = new GrantsResource(this._http);
+    this.fees = new FeesResource(this._http);
+    this.audit = new AuditResource(this._http);
+    this.settle = new SettleResource(this._http);
   }
 
   get baseUrl(): string { return this._http.baseUrl; }
