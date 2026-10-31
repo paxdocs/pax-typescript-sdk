@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { createHash } from "node:crypto";
-import { AuditResource } from "../src/resources/audit.js";
+import { createHash, randomBytes } from "node:crypto";
+import { AuditResource, sha256Pure } from "../src/resources/audit.js";
 
 // Live-published batch #36937 (4 leaves, seq 1216790..1216793) and its anchored
 // merkle_root. The verifier hashes the RAW 32-byte digests (sorted-pair SHA-256),
@@ -61,5 +61,42 @@ describe("audit — Merkle inclusion verifier", () => {
       h = createHash("sha256").update(a + b).digest("hex");
     }
     expect(h).not.toBe(ROOT);
+  });
+});
+
+// verifyProof falls back to this self-contained SHA-256 wherever Node's crypto
+// is not reachable synchronously (native ESM / browser / edge). It must be
+// byte-identical to node:crypto, otherwise the fallback would reject authentic
+// proofs on exactly those runtimes — a silent repeat of the original bug.
+describe("audit — pure-JS SHA-256 fallback parity with node:crypto", () => {
+  const toHex = (b: Uint8Array): string => Buffer.from(b).toString("hex");
+
+  it("matches node:crypto for fixed vectors (empty, block-boundary sizes)", () => {
+    for (const n of [0, 1, 31, 32, 55, 56, 57, 63, 64, 65, 100, 119, 120, 128, 200]) {
+      const msg = randomBytes(n);
+      expect(toHex(sha256Pure(new Uint8Array(msg)))).toBe(createHash("sha256").update(msg).digest("hex"));
+    }
+  });
+
+  it("matches node:crypto across 500 random inputs", () => {
+    for (let i = 0; i < 500; i++) {
+      const msg = randomBytes(Math.floor(Math.random() * 300));
+      expect(toHex(sha256Pure(new Uint8Array(msg)))).toBe(createHash("sha256").update(msg).digest("hex"));
+    }
+  });
+
+  it("reconstructs the published root using ONLY the pure-JS hash (64-byte pairs)", () => {
+    // Mirror verifyProof's byte logic but force sha256Pure, proving the fallback
+    // alone reproduces batch #36937's anchored root.
+    const pair = (a: Uint8Array, b: Uint8Array): Uint8Array => {
+      const [x, y] = Buffer.compare(Buffer.from(a), Buffer.from(b)) <= 0 ? [a, b] : [b, a];
+      const m = new Uint8Array(x.length + y.length);
+      m.set(x, 0); m.set(y, x.length);
+      return sha256Pure(m);
+    };
+    const bytes = (h: string): Uint8Array => new Uint8Array(Buffer.from(h, "hex"));
+    const L = LEAVES.map(bytes);
+    const root = pair(pair(L[0], L[1]), pair(L[2], L[3]));
+    expect(Buffer.from(root).toString("hex")).toBe(ROOT);
   });
 });

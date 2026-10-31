@@ -1,5 +1,38 @@
 # @predictasiax/api Changelog
 
+## v2.5.1 — 2026-10-31
+
+**Bugfix: Merkle inclusion-proof verifier now hashes raw bytes, not hex strings —
+and `verifyProof()` no longer crashes under native ESM.**
+
+### Fixed
+- `Audit.verifyProof()` / `verifyProofAsync()` previously hashed the 64-character
+  hex **strings** of each digest (UTF-8 bytes), instead of decoding each hex
+  digest to its raw 32 bytes first. The publisher builds `merkle_root` as a
+  sorted-pair SHA-256 over the **raw 32-byte digests**, so the SDK computed a
+  different root and rejected every authentic proof returned by
+  `/v1/audit/proof/{seq}`. Fail-closed — the bug could only reject valid proofs,
+  never accept a forged one, so no verification was ever falsely passed.
+- Both code paths now decode hex to raw bytes, sort the pair by byte value,
+  concat the raw bytes, then SHA-256 — bit-identical to the publisher and to
+  OpenZeppelin's `bytes32` `MerkleProof.verify`. Proofs from the live API now
+  verify locally.
+- `verifyProof()` (the synchronous variant) previously called `require("crypto")`,
+  which throws `Dynamic require of "crypto" is not supported` in the ESM build
+  (`dist/index.js`) — so every ESM consumer calling it crashed rather than
+  verifying. It is now **isomorphic**: it uses Node's native SHA-256 when a
+  synchronous `require` is available (CommonJS) and otherwise a self-contained,
+  dependency-free SHA-256, so it runs unchanged in Node (CJS + ESM), browsers,
+  Deno, Bun and edge runtimes. The fallback is pinned by tests to be byte-identical
+  to `node:crypto` (fixed vectors + 500 random inputs) and to reconstruct the
+  live anchored root. No static `node:` imports were added — the package stays
+  safe to import in the browser.
+
+### Compatibility
+- Verifier-side only. No change to request signing, wire format, response
+  envelopes, or any other resource. Zero new runtime dependencies. Matches
+  Python SDK `pax-api` 2.5.1.
+
 ## v2.5.0 — 2026-09-26
 
 **Auth positioning correction + API 2.6.1 compatibility notice.** Content-only release — no wire-format changes vs v2.4.0. All 61 tests unchanged.
