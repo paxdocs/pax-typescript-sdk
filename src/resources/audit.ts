@@ -11,9 +11,11 @@
  *   GET /v1/audit/proof/{seq}         getProof(seq)
  *   GET /v1/audit/anchor/{num}        getAnchor(num)
  *
- * v2.2+ — Public Merkle audit chain surface. Algorithm is OpenZeppelin
- * sorted-pair sha256, so Solidity `MerkleProof.verify` can verify proofs
- * on-chain without changes.
+ * v2.2+ — Public Merkle audit chain surface. Algorithm is sorted-pair SHA-256
+ * over the raw 32-byte digests (OpenZeppelin-style pair ordering, hashed with
+ * SHA-256 — NOT keccak256). On-chain, verify with a SHA-256 sorted-pair verifier
+ * (e.g. sha256(abi.encodePacked(a, b))); stock OZ `MerkleProof.verify` hashes
+ * with keccak256 and will not match these roots.
  */
 
 import type { APIPromise } from "../api-promise.js";
@@ -109,37 +111,55 @@ export class AuditResource extends Resource {
   }
 
   /**
-   * Verify a Merkle inclusion proof locally (client-side). Mirrors
-   * OpenZeppelin's sorted-pair sha256 algorithm — identical logic to the
-   * server-side batcher, so callers can independently confirm inclusion
-   * without trusting the API response.
+   * Verify a Merkle inclusion proof locally (client-side). Sorted-pair SHA-256
+   * over the raw 32-byte digests — identical logic to the server-side batcher,
+   * so callers can independently confirm inclusion without trusting the API.
    */
   static verifyProof(leaf: string, root: string, proof: string[]): boolean {
+    // Node sync path (uses node:crypto). In browsers/edge use verifyProofAsync().
     // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const crypto: any = (globalThis as any).crypto || require("crypto");
-    let hash = leaf;
-    for (const sibling of proof) {
-      const [a, b] = hash < sibling ? [hash, sibling] : [sibling, hash];
-      if (crypto.subtle && typeof crypto.subtle.digest === "function") {
-        throw new Error("Use verifyProofAsync() in browser/edge runtimes (WebCrypto is async)");
-      }
-      hash = crypto.createHash("sha256").update(a + b).digest("hex");
+    const nodeCrypto: any = require("crypto");
+    if (typeof nodeCrypto.createHash !== "function") {
+      throw new Error("Use verifyProofAsync() in browser/edge runtimes (WebCrypto is async)");
     }
-    return hash === root;
+    // Decode each hex digest to its raw 32 bytes, sort the pair by byte value,
+    // concat the RAW bytes, then sha256 — matches the publisher and OpenZeppelin
+    // bytes32 MerkleProof ordering. Hashing the hex STRINGS gives the wrong root.
+    let hash = Buffer.from(leaf, "hex");
+    for (const sibling of proof) {
+      const sib = Buffer.from(sibling, "hex");
+      const [a, b] = Buffer.compare(hash, sib) <= 0 ? [hash, sib] : [sib, hash];
+      hash = nodeCrypto.createHash("sha256").update(Buffer.concat([a, b])).digest();
+    }
+    return hash.toString("hex") === root;
   }
 
   /** Async variant using WebCrypto — works in browsers, Deno, Bun, edge runtimes. */
   static async verifyProofAsync(leaf: string, root: string, proof: string[]): Promise<boolean> {
-    const enc = new TextEncoder();
-    async function sha(s: string): Promise<string> {
-      const buf = await (globalThis as any).crypto.subtle.digest("SHA-256", enc.encode(s));
-      return Array.from(new Uint8Array(buf)).map((b) => (b as number).toString(16).padStart(2, "0")).join("");
-    }
-    let hash = leaf;
+    const subtle = (globalThis as any).crypto.subtle;
+    // Decode each hex digest to its raw 32 bytes, sort by byte value, concat the
+    // RAW bytes, then sha256 — matches the publisher. Hashing the hex strings is wrong.
+    const hexToBytes = (hex: string): Uint8Array => {
+      const out = new Uint8Array(hex.length / 2);
+      for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.substr(i * 2, 2), 16);
+      return out;
+    };
+    const bytesToHex = (bytes: Uint8Array): string =>
+      Array.from(bytes).map((b) => b.toString(16).padStart(2, "0")).join("");
+    const cmp = (a: Uint8Array, b: Uint8Array): number => {
+      const n = Math.min(a.length, b.length);
+      for (let i = 0; i < n; i++) if (a[i] !== b[i]) return a[i] - b[i];
+      return a.length - b.length;
+    };
+    let hash = hexToBytes(leaf);
     for (const sibling of proof) {
-      const [a, b] = hash < sibling ? [hash, sibling] : [sibling, hash];
-      hash = await sha(a + b);
+      const sib = hexToBytes(sibling);
+      const [a, b] = cmp(hash, sib) <= 0 ? [hash, sib] : [sib, hash];
+      const pair = new Uint8Array(a.length + b.length);
+      pair.set(a, 0);
+      pair.set(b, a.length);
+      hash = new Uint8Array(await subtle.digest("SHA-256", pair));
     }
-    return hash === root;
+    return bytesToHex(hash) === root;
   }
 }

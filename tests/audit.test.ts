@@ -1,0 +1,65 @@
+import { describe, expect, it } from "vitest";
+import { createHash } from "node:crypto";
+import { AuditResource } from "../src/resources/audit.js";
+
+// Live-published batch #36937 (4 leaves, seq 1216790..1216793) and its anchored
+// merkle_root. The verifier hashes the RAW 32-byte digests (sorted-pair SHA-256),
+// matching the publisher. Hashing the hex strings instead yields the wrong root
+// (the regression this suite guards against).
+const ROOT = "d88ec39a9842420a17a3a1eb7b28ba38e0c65addfab659cfb1853a612bd2a81b";
+const LEAVES = [
+  "d9d7ab1756d6701e32345df160edcd6fde2f391d92f77e80e9f89a848c06d15a",
+  "95dbef5fabf638ff9f37bb8b90bfbf62767bad5f4cdd18fb98aaefa1b3d3056d",
+  "1dd4ed233edb578e0edf9771ed34aaf66aea8a6c531e32e8aedd5f8a92a62378",
+  "263ccaa0884b697a0e4cd5ff6078c92049440c95396a7f8cda538e6490b2b472",
+];
+
+const hashPair = (a: string, b: string): string => {
+  const A = Buffer.from(a, "hex"), B = Buffer.from(b, "hex");
+  const [x, y] = Buffer.compare(A, B) <= 0 ? [A, B] : [B, A];
+  return createHash("sha256").update(Buffer.concat([x, y])).digest("hex");
+};
+const P01 = hashPair(LEAVES[0], LEAVES[1]);
+const P23 = hashPair(LEAVES[2], LEAVES[3]);
+// sibling inclusion proof for each leaf index
+const PROOFS = [[LEAVES[1], P23], [LEAVES[0], P23], [LEAVES[3], P01], [LEAVES[2], P01]];
+
+describe("audit — Merkle inclusion verifier", () => {
+  it("raw-byte sorted-pair SHA-256 reconstructs the published root", () => {
+    expect(hashPair(P01, P23)).toBe(ROOT);
+  });
+
+  it("verifyProof (sync) accepts every valid leaf proof", () => {
+    for (let i = 0; i < LEAVES.length; i++) {
+      expect(AuditResource.verifyProof(LEAVES[i], ROOT, PROOFS[i])).toBe(true);
+    }
+  });
+
+  it("verifyProofAsync accepts every valid leaf proof", async () => {
+    for (let i = 0; i < LEAVES.length; i++) {
+      expect(await AuditResource.verifyProofAsync(LEAVES[i], ROOT, PROOFS[i])).toBe(true);
+    }
+  });
+
+  it("rejects a tampered leaf", async () => {
+    const bad = "e" + LEAVES[0].slice(1);
+    expect(AuditResource.verifyProof(bad, ROOT, PROOFS[0])).toBe(false);
+    expect(await AuditResource.verifyProofAsync(bad, ROOT, PROOFS[0])).toBe(false);
+  });
+
+  it("rejects a tampered proof path", async () => {
+    const badProof = [LEAVES[2], P23]; // wrong sibling
+    expect(AuditResource.verifyProof(LEAVES[0], ROOT, badProof)).toBe(false);
+    expect(await AuditResource.verifyProofAsync(LEAVES[0], ROOT, badProof)).toBe(false);
+  });
+
+  it("the old hex-string hashing does NOT match the root (regression guard)", () => {
+    // Pre-fix behaviour: concat hex strings and hash their ASCII bytes.
+    let h = LEAVES[0];
+    for (const s of PROOFS[0]) {
+      const [a, b] = h < s ? [h, s] : [s, h];
+      h = createHash("sha256").update(a + b).digest("hex");
+    }
+    expect(h).not.toBe(ROOT);
+  });
+});
