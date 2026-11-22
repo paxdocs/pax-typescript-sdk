@@ -14,20 +14,17 @@ import {
   PaxWrongEnvKeyError,
 } from "../src/index.js";
 
-const key = process.env.PAX_TEST_KEY;
-if (!key) throw new Error("Set PAX_TEST_KEY env var");
+const key = process.env.PAX_API_KEY;
+if (!key) throw new Error("Set PAX_API_KEY env var");
 
-const pax = new PaxClient({ apiKey: key, env: "sandbox" });
+const pax = new PaxClient({ apiKey: key });
 
-// Deliberately invalid template params to trigger 400.
+// Deliberately invalid order (price out of 0.01..0.99) to trigger a 400.
 try {
-  await pax.markets.create({
-    templateId: "crypto_price_binary_60s",
-    params: { asset: "DOGE" }, // enum reject
-  });
+  await pax.orders.place({ marketId: "hadjar-f1-2026", side: "yes", price: "1.5", size: "1" });
 } catch (e) {
   if (e instanceof PaxValidationError) {
-    console.error("Validation:", e.code, e.details.field, "allowed=", e.details.allowed);
+    console.error("Validation:", e.code, e.message);
     console.error("Request id:", e.requestId);
   } else if (e instanceof PaxWrongEnvKeyError) {
     console.error("Wrong env — did you use sk_test_ on production?");
@@ -44,6 +41,6 @@ try {
 }
 
 // Inspect the raw Response to get rate-limit metadata.
-const { data: account, response, requestId } = await pax.account.retrieve().withResponse();
-console.log("Account:", account.id, "req=", requestId);
+const { data: balance, response, requestId } = await pax.account.balance().withResponse();
+console.log("Balance:", balance, "req=", requestId);
 console.log("Remaining rate limit:", response.headers.get("x-ratelimit-remaining"));

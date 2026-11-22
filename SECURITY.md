@@ -6,16 +6,16 @@ This SDK is used to sign and submit real-money trading requests. Security is tre
 
 **Do NOT open a public GitHub issue for security reports.** Instead:
 
-- Email: **security@predictasiax.com** (PGP available on request)
-- Bug bounty: <https://predictasiax.com/security/bounty>
+- Email: **support@predictasiax.com**, encrypted with <https://predictasiax.com/pgp-key.txt>
+- Policy (scope, severity, payout terms): <https://docs.predictasiax.com/security>
+- Contact file: <https://predictasiax.com/.well-known/security.txt>
 - Expected response: acknowledgement within 24 h, patched release within 7 days for critical, 30 days for high.
 
 ## Threat model
 
 The SDK's job is to sign and dispatch requests on behalf of a caller with API credentials. It is trusted with:
 
-- **API key** (`sk_test_*` / `sk_live_*`) — sent verbatim as `X-Api-Key` or embedded in HMAC.
-- **HMAC secret + passphrase** — used to sign every request; never sent as plaintext.
+- **API key** (`sk_test_*` / `sk_live_*`) — sent as `Authorization: Bearer`, or (with `keyId`) used only as the HMAC signing key and never sent.
 - **Bearer token** — sent verbatim as `Authorization`.
 
 The SDK is **not** trusted with:
@@ -36,13 +36,13 @@ Every hardening below is covered by tests in `tests/security.test.ts`.
 
 ### Authentication
 
-- **HMAC signing** uses the Polymarket-compatible 5-header pattern. Timestamp is included in the signature and enforced ±30 s server-side; a `clockOffsetMs` client option lets ops compensate for drifted clocks without weakening the guard.
+- **HMAC signing** sends `PAX-ADDRESS` / `PAX-TIMESTAMP` / `PAX-NONCE` / `PAX-SIGNATURE`; the signature binds timestamp, nonce, method, path+query and body. The gateway enforces ±300 s and single-use nonces; the SDK re-signs every attempt. `clockOffsetMs` compensates for a drifted clock.
 - **Isomorphic crypto.** In Node the SDK uses `node:crypto`; on browser / Cloudflare Workers / Vercel Edge / Deno it falls back to WebCrypto (`subtle.sign`). Both paths are byte-for-byte identical.
-- **Auth headers are protected.** Any user-supplied `headers` object cannot override `X-Api-Key`, `Authorization`, `POLY_ACCESS_KEY`, `POLY_TIMESTAMP`, `POLY_PASSPHRASE`, `POLY_SIGNATURE`, `Idempotency-Key`, or `Cache-Control`.
+- **Auth headers are protected.** Any user-supplied `headers` object cannot override `Authorization`, the `PAX-*` / `POLY-*` signing headers, `Idempotency-Key`, or `Cache-Control`.
 
 ### Request integrity
 
-- **Idempotency-Key auto-generation** on every POST / PUT / PATCH — a fresh UUID (from `crypto.randomUUID`) is generated once per logical call and reused across every retry. This prevents double-executed orders on network flakiness. Opt-out per-call with `idempotencyKey: null` or globally with `autoIdempotency: false`.
+- **Idempotency-Key auto-generation** on every POST / PUT / PATCH / DELETE — a fresh UUID (from `crypto.randomUUID`) is generated once per logical call and reused across every retry. This prevents double-executed orders on network flakiness. Opt-out per-call with `idempotencyKey: null` or globally with `autoIdempotency: false`.
 - **CR / LF / NUL injection guard** on all user-supplied header names and values — trying to smuggle a fake header via `\r\n` throws before the request leaves the SDK.
 - **Idempotency-Key sent as HTTP header, not body** — Stripe / OpenAI convention. Guarantees the server dedupes on the wire regardless of body encoding.
 
@@ -73,7 +73,7 @@ Every hardening below is covered by tests in `tests/security.test.ts`.
 
 ## Handling secrets in your own code
 
-The SDK stores your HMAC `secret` and API key as string fields on the client instance. JavaScript strings are immutable and cannot be zeroed. To minimise exposure:
+The SDK stores your API key as a string field on the client instance. JavaScript strings are immutable and cannot be zeroed. To minimise exposure:
 
 - Keep the client instance's lifetime bounded — don't cache it beyond what you need.
 - Never log the constructor options object (`opts`) or the client instance verbatim.

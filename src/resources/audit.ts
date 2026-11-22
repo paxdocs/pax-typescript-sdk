@@ -1,8 +1,6 @@
 /**
- * Audit resource — public no-auth verifier over PAX's hash-chained event
- * log + Merkle-batched anchor chain. Any third party (auditor, investor,
- * external verifier) can independently reconstruct + verify without trusting
- * PAX at all.
+ * Audit resource — public, no-auth access to the hash-chained event log and
+ * its Merkle batches, plus offline verifiers.
  *
  *   GET /v1/audit/status              status()
  *   GET /v1/audit/batches/latest      latestBatch()
@@ -10,12 +8,20 @@
  *   GET /v1/audit/events/{seq}        getEvent(seq)
  *   GET /v1/audit/proof/{seq}         getProof(seq)
  *   GET /v1/audit/anchor/{num}        getAnchor(num)
+ *   (client-side)                     verify(seq), verifyEvent(), verifyEventHash(), verifyProof()
  *
- * v2.2+ — Public Merkle audit chain surface. Algorithm is sorted-pair SHA-256
- * over the raw 32-byte digests (OpenZeppelin-style pair ordering, hashed with
- * SHA-256 — NOT keccak256). On-chain, verify with a SHA-256 sorted-pair verifier
- * (e.g. sha256(abi.encodePacked(a, b))); stock OZ `MerkleProof.verify` hashes
- * with keccak256 and will not match these roots.
+ * Checks:
+ *   1. event_hash == sha256_hex(utf8(prev_event_hash + canonical)); `canonical`
+ *      is returned verbatim by getEvent().
+ *   2. Merkle inclusion: leaf = event_hash; each level is SHA-256 over the
+ *      sorted pair of RAW 32-byte digests (not keccak256, not hex strings); an
+ *      odd level duplicates its last node.
+ *   3. Proof length: a batch of n leaves needs exactly expectedProofLength(n)
+ *      siblings. Any other length is rejected, so an interior node cannot be
+ *      presented as a leaf (second-preimage).
+ *
+ * A root read from this API proves internal consistency only; compare it with
+ * the batch's external anchor (getAnchor) for an independent check.
  */
 
 import type { APIPromise } from "../api-promise.js";
@@ -24,10 +30,10 @@ import type { Envelope } from "../types.js";
 import { Resource } from "./base.js";
 
 export interface AuditStatus {
-  events: { total: number; first_at: string; last_at: string };
+  events: { total: number; first_at_ms: number; last_at_ms: number };
   batches: { total: number; anchored: number };
   latest_batch: AuditBatch | null;
-  latest_anchor: Pick<AuditBatch, "batch_num" | "anchored_at" | "anchor_target" | "anchor_ref"> | null;
+  latest_anchor: { batch_num: number; anchored_at_ms: number | null; anchor_target: string | null; anchor_ref: string | null } | null;
   anchor_lag_seconds: number | null;
   publisher_mode: string;
   verify_docs: string;
@@ -35,18 +41,29 @@ export interface AuditStatus {
 
 export interface AuditBatch {
   batch_num: number;
-  batch_id: string;
+  batch_id?: string;
   first_seq: number;
   last_seq: number;
   event_count: number;
   merkle_root: string;
   prev_batch_hash: string | null;
-  created_at: string;
-  anchored_at: string | null;
+  created_at_ms: number;
+  anchored_at_ms: number | null;
+  anchor_target: string | null;
+  anchor_ref?: string | null;
+  anchor_proof?: Record<string, unknown> | null;
+  anchor_public_url?: string | null;
+}
+
+/** GET /v1/audit/anchor/{num} */
+export interface AuditAnchor {
+  batch_num: number;
+  merkle_root: string;
   anchor_target: string | null;
   anchor_ref: string | null;
+  anchored_at_ms: number | null;
   anchor_proof: Record<string, unknown> | null;
-  anchor_public_url?: string | null;
+  anchor_public_url: string | null;
 }
 
 export interface AuditEvent {
@@ -55,22 +72,45 @@ export interface AuditEvent {
   event_type: string;
   prev_event_hash: string;
   event_hash: string;
+  /** Display copy of the payload; numbers may be stringified. Hash `canonical`, not this. */
   payload: unknown;
   idempotency_key: string;
-  created_at: string;
+  created_at_ms: number;
   emitter: string;
   schema_version: number;
   batch_id: string | null;
   batch_seq: number | null;
+  /** The exact string that was hashed: event_hash = sha256(prev_event_hash + canonical). */
+  canonical: string;
+  hash_recipe?: string;
 }
 
 export interface MerkleProof {
   seq: number;
   event_hash: string;
-  batch: Pick<AuditBatch, "batch_num" | "merkle_root" | "first_seq" | "last_seq" | "anchored_at" | "anchor_target" | "anchor_ref">;
+  batch: {
+    batch_num: number;
+    merkle_root: string;
+    first_seq: number;
+    last_seq: number;
+    anchored_at_ms?: number | null;
+    anchor_target?: string | null;
+    anchor_public_url?: string | null;
+  };
   merkle_proof: string[];
-  verify_algo: string;
-  verify_snippet: string;
+  leaf_index?: number;
+  leaf_count?: number;
+  expected_proof_length?: number;
+  verify_algo?: string;
+  verify_snippet?: string;
+}
+
+export interface AuditVerification {
+  ok: boolean;
+  checks: Record<string, boolean>;
+  leafCount?: number;
+  expectedProofLength?: number;
+  reason: string | null;
 }
 
 // ── Internal byte helpers (shared by verifyProof + verifyProofAsync) ─────────
@@ -78,6 +118,29 @@ export interface MerkleProof {
 // of this SDK loads node-only bits behind `await import(...)` / globalThis
 // checks so the package stays safe to import in browsers & edge runtimes; the
 // local Merkle verifier upholds the same invariant.
+
+const HEX32 = /^[0-9a-fA-F]{64}$/;
+function isHex32(x: unknown): x is string {
+  return typeof x === "string" && HEX32.test(x);
+}
+
+/** Number of siblings in a valid proof for a batch of `leafCount` leaves. */
+export function expectedProofLength(leafCount: number): number {
+  let n = Math.floor(Number(leafCount));
+  if (!Number.isFinite(n) || n < 1) throw new Error("leafCount must be >= 1");
+  let depth = 0;
+  while (n > 1) {
+    n = Math.ceil(n / 2);
+    depth++;
+  }
+  return depth;
+}
+
+function validProofShape(leaf: unknown, root: unknown, proof: unknown, expectedLength: number): proof is string[] {
+  if (!isHex32(leaf) || !isHex32(root)) return false;
+  if (!Array.isArray(proof) || proof.length !== expectedLength) return false;
+  return proof.every(isHex32);
+}
 
 function hexToBytes(hex: string): Uint8Array {
   const out = new Uint8Array(hex.length / 2);
@@ -218,25 +281,84 @@ export class AuditResource extends Resource {
     );
   }
 
-  getAnchor(batchNum: number, opts?: RequestOptions): APIPromise<AuditBatch> {
-    return this._apiPromise<AuditBatch>(() =>
-      this._http.request<Envelope<AuditBatch>>("GET", `/v1/audit/anchor/${batchNum}`, undefined, undefined, opts),
+  getAnchor(batchNum: number, opts?: RequestOptions): APIPromise<AuditAnchor> {
+    return this._apiPromise<AuditAnchor>(() =>
+      this._http.request<Envelope<AuditAnchor>>("GET", `/v1/audit/anchor/${batchNum}`, undefined, undefined, opts),
     );
   }
 
   /**
-   * Verify a Merkle inclusion proof locally (client-side). Sorted-pair SHA-256
-   * over the raw 32-byte digests — identical logic to the server-side batcher,
-   * so callers can independently confirm inclusion without trusting the API.
+   * Fetch event + proof for `seq` and run every offline check (event hash,
+   * same event, seq in batch, proof length, Merkle root). Pass `root` (e.g.
+   * the anchored root) for a check independent of this API's batch record.
    */
-  static verifyProof(leaf: string, root: string, proof: string[]): boolean {
-    // Synchronous, isomorphic verifier. Uses Node's native SHA-256 when a sync
-    // `require` is available (Node CJS), else a self-contained SHA-256 — so it
-    // runs in Node (CJS + ESM), browsers, Deno, Bun and edge runtimes without
-    // crashing. For a non-blocking WebCrypto variant use verifyProofAsync().
-    // Decode each hex digest to its raw 32 bytes, sort the pair by byte value,
-    // concat the RAW bytes, then sha256 — matches the publisher and OpenZeppelin
-    // bytes32 MerkleProof ordering. Hashing the hex STRINGS gives the wrong root.
+  async verify(seq: number, options: { root?: string } & RequestOptions = {}): Promise<AuditVerification> {
+    const { root, ...opts } = options;
+    const [event, proof] = await Promise.all([this.getEvent(seq, opts), this.getProof(seq, opts)]);
+    return AuditResource.verifyEvent(event, proof, root);
+  }
+
+  /** Number of siblings in a valid proof for a batch of `leafCount` leaves. */
+  static expectedProofLength(leafCount: number): number {
+    return expectedProofLength(leafCount);
+  }
+
+  /** Recompute event_hash = sha256(prev_event_hash + canonical) and check canonical.seq. */
+  static verifyEventHash(event: Pick<AuditEvent, "seq" | "prev_event_hash" | "event_hash" | "canonical">): boolean {
+    if (!isHex32(event.prev_event_hash) || !isHex32(event.event_hash) || typeof event.canonical !== "string") {
+      return false;
+    }
+    try {
+      if (Number(JSON.parse(event.canonical).seq) !== Number(event.seq)) return false;
+    } catch {
+      return false;
+    }
+    const sha256 = resolveSyncSha256();
+    const bytes = new TextEncoder().encode(event.prev_event_hash.toLowerCase() + event.canonical);
+    return bytesToHex(sha256(bytes)) === event.event_hash.toLowerCase();
+  }
+
+  /** Run all checks for one event given getEvent() + getProof() data. */
+  static verifyEvent(event: AuditEvent, proof: MerkleProof, root?: string): AuditVerification {
+    const checks: Record<string, boolean> = {};
+    checks.event_hash = AuditResource.verifyEventHash(event);
+    checks.same_event =
+      proof.seq === event.seq && String(proof.event_hash).toLowerCase() === String(event.event_hash).toLowerCase();
+    const first = Number(proof.batch?.first_seq);
+    const last = Number(proof.batch?.last_seq);
+    if (!Number.isInteger(first) || !Number.isInteger(last) || last < first) {
+      return { ok: false, checks, reason: "proof.batch is missing first_seq/last_seq" };
+    }
+    const leafCount = last - first + 1;
+    const expLen = expectedProofLength(leafCount);
+    checks.seq_in_batch = event.seq >= first && event.seq <= last;
+    checks.server_length_agrees =
+      proof.expected_proof_length === undefined || Number(proof.expected_proof_length) === expLen;
+    checks.merkle = AuditResource.verifyProof(
+      event.event_hash, root ?? proof.batch.merkle_root, proof.merkle_proof, expLen,
+    );
+    const failed = Object.entries(checks).filter(([, v]) => !v).map(([k]) => k);
+    return {
+      ok: failed.length === 0,
+      checks,
+      leafCount,
+      expectedProofLength: expLen,
+      reason: failed.length ? `failed: ${failed.join(", ")}` : null,
+    };
+  }
+
+  /**
+   * Verify a Merkle inclusion proof locally. Synchronous and isomorphic
+   * (node:crypto when a sync `require` exists, else a built-in SHA-256).
+   *
+   * @param leaf          the event's event_hash (64 hex chars)
+   * @param root          the batch merkle_root (64 hex chars)
+   * @param proof         sibling hashes, leaf level first (64 hex chars each)
+   * @param expectedLength expectedProofLength(leafCount) — required; any other
+   *                      proof length is rejected (second-preimage guard)
+   */
+  static verifyProof(leaf: string, root: string, proof: string[], expectedLength: number): boolean {
+    if (!validProofShape(leaf, root, proof, expectedLength)) return false;
     const sha256 = resolveSyncSha256();
     let hash = hexToBytes(leaf);
     for (const sibling of proof) {
@@ -247,14 +369,13 @@ export class AuditResource extends Resource {
       pair.set(b, a.length);
       hash = sha256(pair);
     }
-    return bytesToHex(hash) === root;
+    return bytesToHex(hash) === root.toLowerCase();
   }
 
-  /** Async variant using WebCrypto — works in browsers, Deno, Bun, edge runtimes. */
-  static async verifyProofAsync(leaf: string, root: string, proof: string[]): Promise<boolean> {
+  /** WebCrypto variant of verifyProof (same rules, including expectedLength). */
+  static async verifyProofAsync(leaf: string, root: string, proof: string[], expectedLength: number): Promise<boolean> {
+    if (!validProofShape(leaf, root, proof, expectedLength)) return false;
     const subtle = (globalThis as any).crypto.subtle;
-    // Decode each hex digest to its raw 32 bytes, sort by byte value, concat the
-    // RAW bytes, then sha256 — matches the publisher. Hashing the hex strings is wrong.
     let hash = hexToBytes(leaf);
     for (const sibling of proof) {
       const sib = hexToBytes(sibling);
@@ -264,6 +385,6 @@ export class AuditResource extends Resource {
       pair.set(b, a.length);
       hash = new Uint8Array(await subtle.digest("SHA-256", pair));
     }
-    return bytesToHex(hash) === root;
+    return bytesToHex(hash) === root.toLowerCase();
   }
 }

@@ -16,7 +16,9 @@ function paginatedFetch(): typeof globalThis.fetch {
     const cursor = u.searchParams.get("cursor") ?? "";
     const page = pages[cursor];
     if (!page) throw new Error(`no fixture for cursor=${cursor}`);
-    return new Response(JSON.stringify({ ok: true, ...page }), {
+    // Origin shape: { data: { markets, page: { next_cursor } } }
+    const body = { ok: true, data: { markets: page.data, page: { next_cursor: page.next_cursor, limit: 2 } } };
+    return new Response(JSON.stringify(body), {
       status: 200,
       headers: { "content-type": "application/json" },
     });

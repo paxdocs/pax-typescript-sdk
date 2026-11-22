@@ -21,7 +21,7 @@ function mockFetch(status: number, body: unknown, extraHeaders: Record<string, s
 describe("security — HTTPS enforcement", () => {
   it("rejects http:// on non-loopback host", () => {
     expect(() => new PaxClient({
-      apiKey: "sk_x",
+      apiKey: "sk_live_x",
       baseUrl: "http://malicious.example.com/api",
       fetch: mockFetch(200, {}),
     })).toThrow(/https:\/\//);
@@ -29,12 +29,12 @@ describe("security — HTTPS enforcement", () => {
 
   it("allows http:// on localhost (dev exception)", () => {
     expect(() => new PaxClient({
-      apiKey: "sk_x",
+      apiKey: "sk_live_x",
       baseUrl: "http://localhost:8080/api",
       fetch: mockFetch(200, {}),
     })).not.toThrow();
     expect(() => new PaxClient({
-      apiKey: "sk_x",
+      apiKey: "sk_live_x",
       baseUrl: "http://127.0.0.1:8080/api",
       fetch: mockFetch(200, {}),
     })).not.toThrow();
@@ -42,7 +42,7 @@ describe("security — HTTPS enforcement", () => {
 
   it("allowInsecureHttp escapes hatch honored", () => {
     expect(() => new PaxClient({
-      apiKey: "sk_x",
+      apiKey: "sk_live_x",
       baseUrl: "http://internal.corp.local/api",
       fetch: mockFetch(200, {}),
       allowInsecureHttp: true,
@@ -51,7 +51,7 @@ describe("security — HTTPS enforcement", () => {
 
   it("rejects unsupported protocols (ftp, file, etc.)", () => {
     expect(() => new PaxClient({
-      apiKey: "sk_x",
+      apiKey: "sk_live_x",
       baseUrl: "ftp://predictasiax.com/api",
       fetch: mockFetch(200, {}),
     })).toThrow(/protocol/);
@@ -59,7 +59,7 @@ describe("security — HTTPS enforcement", () => {
 
   it("rejects malformed URL", () => {
     expect(() => new PaxClient({
-      apiKey: "sk_x",
+      apiKey: "sk_live_x",
       baseUrl: "not a url",
       fetch: mockFetch(200, {}),
     })).toThrow(/Invalid baseUrl/);
@@ -79,7 +79,7 @@ describe("security — CRLF header injection", () => {
 
   it("propagates from client through opts.headers", async () => {
     const fetch = mockFetch(200, { ok: true, data: {} });
-    const c = new PaxClient({ apiKey: "sk_x", env: "sandbox", fetch });
+    const c = new PaxClient({ apiKey: "sk_live_x", env: "sandbox", fetch });
     await expect(
       c.health({ headers: { "X-Trace": "abc\r\nAuthorization: Bearer stolen" } }),
     ).rejects.toThrow(/CR\/LF/);
@@ -97,7 +97,7 @@ describe("security — response size cap", () => {
         },
       });
     }) as unknown as typeof globalThis.fetch;
-    const c = new PaxClient({ apiKey: "sk_x", env: "sandbox", maxRetries: 1, fetch, maxResponseBytes: 1024 });
+    const c = new PaxClient({ apiKey: "sk_live_x", env: "sandbox", maxRetries: 1, fetch, maxResponseBytes: 1024 });
     await expect(c.health()).rejects.toThrow(PaxError);
     await expect(c.health()).rejects.toMatchObject({ code: "RESPONSE_TOO_LARGE" });
   });
@@ -117,7 +117,7 @@ describe("security — response size cap", () => {
         headers: { "content-type": "application/json" },
       });
     }) as unknown as typeof globalThis.fetch;
-    const c = new PaxClient({ apiKey: "sk_x", env: "sandbox", maxRetries: 1, fetch, maxResponseBytes: 1024 });
+    const c = new PaxClient({ apiKey: "sk_live_x", env: "sandbox", maxRetries: 1, fetch, maxResponseBytes: 1024 });
     await expect(c.health()).rejects.toMatchObject({ code: "RESPONSE_TOO_LARGE" });
   });
 });
@@ -128,9 +128,9 @@ describe("security — auto Idempotency-Key", () => {
 
   it("auto-generates a UUID on POST when caller omits", async () => {
     const fetch = mockFetch(200, { ok: true, data: { id: "ord_1" } });
-    const c = new PaxClient({ apiKey: "sk_x", env: "sandbox", maxRetries: 1, fetch });
+    const c = new PaxClient({ apiKey: "sk_live_x", env: "sandbox", maxRetries: 1, fetch });
     await c.orders.place({
-      marketId: "m", outcomeId: "yes", side: "buy", orderType: "market", size: "1",
+      marketId: "m", side: "yes", price: "0.5", size: "1",
     });
     const init = (fetch as any).mock.calls[0][1] as RequestInit;
     const key = (init.headers as any)["Idempotency-Key"];
@@ -141,7 +141,7 @@ describe("security — auto Idempotency-Key", () => {
 
   it("does NOT auto-generate on GET", async () => {
     const fetch = mockFetch(200, { ok: true, data: {} });
-    const c = new PaxClient({ apiKey: "sk_x", env: "sandbox", maxRetries: 1, fetch });
+    const c = new PaxClient({ apiKey: "sk_live_x", env: "sandbox", maxRetries: 1, fetch });
     await c.health();
     const init = (fetch as any).mock.calls[0][1] as RequestInit;
     expect((init.headers as any)["Idempotency-Key"]).toBeUndefined();
@@ -162,9 +162,9 @@ describe("security — auto Idempotency-Key", () => {
         headers: { "content-type": "application/json" },
       });
     }) as unknown as typeof globalThis.fetch;
-    const c = new PaxClient({ apiKey: "sk_x", env: "sandbox", maxRetries: 5, fetch });
+    const c = new PaxClient({ apiKey: "sk_live_x", env: "sandbox", maxRetries: 5, fetch });
     await c.orders.place({
-      marketId: "m", outcomeId: "yes", side: "buy", orderType: "market", size: "1",
+      marketId: "m", side: "yes", price: "0.5", size: "1",
     });
     const keys = (fetch as any).mock.calls.map((call: any[]) => (call[1].headers as any)["Idempotency-Key"]);
     expect(keys.length).toBe(3);
@@ -173,9 +173,9 @@ describe("security — auto Idempotency-Key", () => {
 
   it("caller-provided key used verbatim", async () => {
     const fetch = mockFetch(200, { ok: true, data: {} });
-    const c = new PaxClient({ apiKey: "sk_x", env: "sandbox", maxRetries: 1, fetch });
+    const c = new PaxClient({ apiKey: "sk_live_x", env: "sandbox", maxRetries: 1, fetch });
     await c.orders.place(
-      { marketId: "m", outcomeId: "yes", side: "buy", orderType: "market", size: "1" },
+      { marketId: "m", side: "yes", price: "0.5", size: "1" },
       { idempotencyKey: "explicit-key-123" },
     );
     const init = (fetch as any).mock.calls[0][1] as RequestInit;
@@ -184,9 +184,9 @@ describe("security — auto Idempotency-Key", () => {
 
   it("null opts-out of auto-generation", async () => {
     const fetch = mockFetch(200, { ok: true, data: {} });
-    const c = new PaxClient({ apiKey: "sk_x", env: "sandbox", maxRetries: 1, fetch });
+    const c = new PaxClient({ apiKey: "sk_live_x", env: "sandbox", maxRetries: 1, fetch });
     await c.orders.place(
-      { marketId: "m", outcomeId: "yes", side: "buy", orderType: "market", size: "1" },
+      { marketId: "m", side: "yes", price: "0.5", size: "1" },
       { idempotencyKey: null },
     );
     const init = (fetch as any).mock.calls[0][1] as RequestInit;
@@ -195,9 +195,9 @@ describe("security — auto Idempotency-Key", () => {
 
   it("autoIdempotency: false disables globally", async () => {
     const fetch = mockFetch(200, { ok: true, data: {} });
-    const c = new PaxClient({ apiKey: "sk_x", env: "sandbox", maxRetries: 1, fetch, autoIdempotency: false });
+    const c = new PaxClient({ apiKey: "sk_live_x", env: "sandbox", maxRetries: 1, fetch, autoIdempotency: false });
     await c.orders.place({
-      marketId: "m", outcomeId: "yes", side: "buy", orderType: "market", size: "1",
+      marketId: "m", side: "yes", price: "0.5", size: "1",
     });
     const init = (fetch as any).mock.calls[0][1] as RequestInit;
     expect((init.headers as any)["Idempotency-Key"]).toBeUndefined();
@@ -207,7 +207,7 @@ describe("security — auto Idempotency-Key", () => {
 describe("security — Cache-Control: no-store", () => {
   it("every request carries Cache-Control: no-store", async () => {
     const fetch = mockFetch(200, { ok: true, data: {} });
-    const c = new PaxClient({ apiKey: "sk_x", env: "sandbox", maxRetries: 1, fetch });
+    const c = new PaxClient({ apiKey: "sk_live_x", env: "sandbox", maxRetries: 1, fetch });
     await c.health();
     const init = (fetch as any).mock.calls[0][1] as RequestInit;
     expect((init.headers as any)["Cache-Control"]).toBe("no-store");
@@ -215,65 +215,82 @@ describe("security — Cache-Control: no-store", () => {
 
   it("callers cannot override Cache-Control", async () => {
     const fetch = mockFetch(200, { ok: true, data: {} });
-    const c = new PaxClient({ apiKey: "sk_x", env: "sandbox", maxRetries: 1, fetch });
+    const c = new PaxClient({ apiKey: "sk_live_x", env: "sandbox", maxRetries: 1, fetch });
     await c.health({ headers: { "Cache-Control": "public, max-age=999" } });
     const init = (fetch as any).mock.calls[0][1] as RequestInit;
     expect((init.headers as any)["Cache-Control"]).toBe("no-store");
   });
 });
 
+describe("security — HMAC retries", () => {
+  it("retry keeps Idempotency-Key and client_order_id but re-signs with a fresh nonce", async () => {
+    let n = 0;
+    const fetch = vi.fn(async () => {
+      n++;
+      return new Response(JSON.stringify(n === 1 ? { error: { code: "INTERNAL_ERROR" } } : { ok: true, data: {} }), {
+        status: n === 1 ? 502 : 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as unknown as typeof globalThis.fetch;
+    const c = new PaxClient({ apiKey: "sk_live_x", keyId: "api_x", maxRetries: 3, fetch });
+    await c.orders.place({ marketId: "m", side: "no", price: "0.3", size: "1" });
+    const [a, b] = (fetch as any).mock.calls.map((x: any) => x[1] as RequestInit);
+    expect((a.headers as any)["Idempotency-Key"]).toBe((b.headers as any)["Idempotency-Key"]);
+    expect(JSON.parse(a.body as string).client_order_id).toBe(JSON.parse(b.body as string).client_order_id);
+    expect((a.headers as any)["PAX-NONCE"]).not.toBe((b.headers as any)["PAX-NONCE"]);
+  });
+});
+
 describe("security — clock skew", () => {
-  it("clockOffsetMs affects HMAC POLY_TIMESTAMP", async () => {
+  it("clockOffsetMs affects HMAC PAX-TIMESTAMP (seconds)", async () => {
     const fetch = mockFetch(200, { ok: true, data: {} });
-    const before = Date.now();
+    const before = Math.floor(Date.now() / 1000);
     const c = new PaxClient({
       apiKey: "sk_live_x",
-      secret: "s".repeat(64),
-      passphrase: "p",
-      env: "production",
+      keyId: "api_x",
       maxRetries: 1,
       fetch,
       clockOffsetMs: 60_000, // 60 s ahead
     });
     await c.health();
     const init = (fetch as any).mock.calls[0][1] as RequestInit;
-    const ts = Number((init.headers as any).POLY_TIMESTAMP);
-    expect(ts).toBeGreaterThanOrEqual(before + 60_000 - 1000);
-    expect(ts).toBeLessThanOrEqual(before + 60_000 + 5_000);
+    const ts = Number((init.headers as any)["PAX-TIMESTAMP"]);
+    expect(ts).toBeGreaterThanOrEqual(before + 59);
+    expect(ts).toBeLessThanOrEqual(before + 65);
   });
 });
 
 describe("security — redirect + protected headers", () => {
   it("sends redirect: manual to fetch (no downgrade to plaintext follows)", async () => {
     const fetch = mockFetch(200, { ok: true, data: {} });
-    const c = new PaxClient({ apiKey: "sk_x", env: "sandbox", maxRetries: 1, fetch });
+    const c = new PaxClient({ apiKey: "sk_live_x", env: "sandbox", maxRetries: 1, fetch });
     await c.health();
     const init = (fetch as any).mock.calls[0][1] as RequestInit;
     expect(init.redirect).toBe("manual");
   });
 
-  it("Authorization / POLY_* headers cannot be overridden by callers", async () => {
+  it("Authorization / PAX-* headers cannot be overridden by callers", async () => {
     const fetch = mockFetch(200, { ok: true, data: {} });
     const c = new PaxClient({ bearerToken: "real-token", env: "sandbox", fetch, maxRetries: 1 });
     await c.health({
       headers: {
         Authorization: "Bearer hijacked",
-        POLY_SIGNATURE: "fake",
-        "X-Api-Key": "stolen",
+        "PAX-SIGNATURE": "fake",
+        "PAX-ADDRESS": "api_spoof",
       },
     });
     const init = (fetch as any).mock.calls[0][1] as RequestInit;
     const h = init.headers as any;
     expect(h.Authorization).toBe("Bearer real-token");
-    expect(h["X-Api-Key"]).toBeUndefined(); // only Authorization used
-    expect(h.POLY_SIGNATURE).toBeUndefined();
+    expect(h["PAX-SIGNATURE"]).toBeUndefined();
+    expect(h["PAX-ADDRESS"]).toBeUndefined();
   });
 
   it("Idempotency-Key from opts.headers cannot spoof the SDK-managed one", async () => {
     const fetch = mockFetch(200, { ok: true, data: {} });
-    const c = new PaxClient({ apiKey: "sk_x", env: "sandbox", maxRetries: 1, fetch });
+    const c = new PaxClient({ apiKey: "sk_live_x", env: "sandbox", maxRetries: 1, fetch });
     await c.orders.place(
-      { marketId: "m", outcomeId: "yes", side: "buy", orderType: "market", size: "1" },
+      { marketId: "m", side: "yes", price: "0.5", size: "1" },
       { idempotencyKey: "real-key", headers: { "Idempotency-Key": "spoofed" } },
     );
     const init = (fetch as any).mock.calls[0][1] as RequestInit;

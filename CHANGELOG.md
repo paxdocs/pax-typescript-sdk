@@ -1,5 +1,32 @@
 # @predictasiax/api Changelog
 
+## v3.0.0 — 2026-11-23
+
+2.x could not authenticate against the gateway. This release aligns the SDK with what `https://api.predictasiax.com` actually serves.
+
+### Fixed
+- Default base URL is the origin `https://api.predictasiax.com`. 2.x used `.../v1` and then added `/v1` again, so every call hit `/v1/v1/...` (404). A `baseUrl` ending in `/v1` is now normalised.
+- API keys are sent as `Authorization: Bearer sk_live_...`. 2.x sent `X-Api-Key`, which the gateway ignores.
+- HMAC signing matches the gateway: `PAX-ADDRESS` (key id), `PAX-TIMESTAMP` (seconds), `PAX-NONCE`, `PAX-SIGNATURE` = base64 HMAC-SHA256 keyed with the full `sk_live_` key over `timestamp\nnonce\nMETHOD\npathWithQuery\nbody`, re-signed on every attempt.
+- `orders.place` sends the fields the gateway requires (`side` yes/no, `price`, `size`, `client_order_id`); `client_order_id` is generated once per call when omitted, so a retry cannot place a second order. Idempotency-Key also covers DELETE.
+- Every method targets a route the gateway serves (see Changed / Removed).
+
+### Security
+- `AuditResource.verifyProof(leaf, root, proof, expectedLength)` / `verifyProofAsync` now require the expected proof length and 32-byte hex elements. Without it, an interior node plus a shortened proof verified as a leaf (second-preimage).
+- New `expectedProofLength`, `AuditResource.verifyEventHash` (recomputes `sha256(prev_event_hash + canonical)`), `AuditResource.verifyEvent`, and `pax.audit.verify(seq)` running every check.
+- PAX-* / POLY-* signing headers added to the caller-protected header list.
+
+### Changed
+- Credentials: `{ apiKey }`, `{ apiKey, keyId }` for HMAC, or `{ bearerToken }`; no credentials allowed for public endpoints. `secret` / `passphrase` throw with a migration hint.
+- `account.retrieve()` → `account.balance()` (`/v1/balance`; `retrieve` kept as an alias); `account.positions()` → `/v1/positions`; new `account.portfolio()`.
+- `orders.list()` → `GET /v1/orders` (returns `{ orders, count }`); new `orders.history()`; `cancelBatch` → `cancelAll({ marketId })`.
+- `markets.orderbook(id)` → `/v1/markets/{id}/orderbook`; `candles` → `priceHistory(id, { range })`; new `categories()`, `resolution()`; `markets.create` → `POST /v1/composer/markets` with the composer fields; `markets.list` reads the gateway's `data.markets` / `data.page.next_cursor`.
+- `sandboxKeys.mint({ orgName, contactHandle })` (was `contactEmail`, ignored by the gateway).
+- Audit types use the live `*_ms` timestamp fields; `getAnchor` returns `AuditAnchor`.
+
+### Removed (no gateway route)
+- `markets.trades`, `account.trades`, the `keys` resource, `settle.adminBuilder`, `settle.adminCreator`, `buildMessage` (replaced by `buildCanonical`).
+
 ## v2.5.1 — 2026-10-31
 
 **Bugfix: Merkle inclusion-proof verifier now hashes raw bytes, not hex strings —

@@ -1,46 +1,34 @@
 import { describe, expect, it } from "vitest";
 import { createHmac } from "node:crypto";
-import { buildMessage, signRequest } from "../src/auth.js";
+import { buildCanonical, signRequest } from "../src/auth.js";
 
-describe("auth — HMAC signing", () => {
-  it("buildMessage constructs canonical form", () => {
-    expect(buildMessage("GET", "/v1/markets", "", 1786190400000)).toBe("1786190400000GET/v1/markets");
-    expect(buildMessage("post", "/v1/orders", '{"a":1}', 1)).toBe('1POST/v1/orders{"a":1}');
-    expect(buildMessage("GET", "/v1/markets?category=crypto", "", 42)).toBe("42GET/v1/markets?category=crypto");
+const KEY = "sk_live_" + "a".repeat(40);
+const gateway = (ts: string, nonce: string, method: string, path: string, body: string): string =>
+  createHmac("sha256", KEY).update([ts, nonce, method, path, body].join("\n")).digest("base64");
+
+describe("signRequest — matches the gateway byte for byte", () => {
+  it("canonical layout", () => {
+    expect(buildCanonical(1700000000, "n1", "post", "/v1/orders?x=1", '{"a":1}'))
+      .toBe('1700000000\nn1\nPOST\n/v1/orders?x=1\n{"a":1}');
   });
 
-  it("signRequest matches reference HMAC-SHA256", async () => {
-    const secret = "0123456789abcdef".repeat(4);
-    const ts = 1786190400000;
-    const expected = createHmac("sha256", secret).update(`${ts}GET/v1/health`).digest("base64");
+  it("headers + signature", async () => {
     const h = await signRequest({
-      method: "GET", path: "/v1/health", body: "",
-      keyId: "sk_live_ABC", secret, passphrase: "pass", timestampMs: ts,
+      method: "POST", pathWithQuery: "/v1/orders", body: '{"a":1}',
+      keyId: "api_0123456789ab", apiKey: KEY, timestampSec: 1700000000, nonce: "abc",
     });
-    expect(h.POLY_ACCESS_KEY).toBe("sk_live_ABC");
-    expect(h.POLY_TIMESTAMP).toBe(String(ts));
-    expect(h.POLY_PASSPHRASE).toBe("pass");
-    expect(h.POLY_SIGNATURE).toBe(expected);
+    expect(Object.keys(h).sort()).toEqual(["PAX-ADDRESS", "PAX-NONCE", "PAX-SIGNATURE", "PAX-TIMESTAMP"]);
+    expect(h["PAX-TIMESTAMP"]).toBe("1700000000");
+    expect(h["PAX-SIGNATURE"]).toBe(gateway("1700000000", "abc", "POST", "/v1/orders", '{"a":1}'));
   });
 
-  it("signature differs when body changes", async () => {
-    const secret = "s".repeat(32);
-    const h1 = await signRequest({ method: "POST", path: "/v1/orders", body: '{"size":"1"}', keyId: "k", secret, passphrase: "p", timestampMs: 1 });
-    const h2 = await signRequest({ method: "POST", path: "/v1/orders", body: '{"size":"2"}', keyId: "k", secret, passphrase: "p", timestampMs: 1 });
-    expect(h1.POLY_SIGNATURE).not.toBe(h2.POLY_SIGNATURE);
+  it("fresh nonce per call", async () => {
+    const a = await signRequest({ method: "GET", pathWithQuery: "/v1/balance", body: "", keyId: "api_x", apiKey: KEY });
+    const b = await signRequest({ method: "GET", pathWithQuery: "/v1/balance", body: "", keyId: "api_x", apiKey: KEY });
+    expect(a["PAX-NONCE"]).not.toBe(b["PAX-NONCE"]);
   });
 
-  it("signature differs when timestamp changes", async () => {
-    const secret = "s".repeat(32);
-    const h1 = await signRequest({ method: "GET", path: "/v1/health", body: "", keyId: "k", secret, passphrase: "p", timestampMs: 1 });
-    const h2 = await signRequest({ method: "GET", path: "/v1/health", body: "", keyId: "k", secret, passphrase: "p", timestampMs: 2 });
-    expect(h1.POLY_SIGNATURE).not.toBe(h2.POLY_SIGNATURE);
-  });
-
-  it("method is upcased", async () => {
-    const secret = "s".repeat(32);
-    const h1 = await signRequest({ method: "get", path: "/v1/health", body: "", keyId: "k", secret, passphrase: "p", timestampMs: 1 });
-    const h2 = await signRequest({ method: "GET", path: "/v1/health", body: "", keyId: "k", secret, passphrase: "p", timestampMs: 1 });
-    expect(h1.POLY_SIGNATURE).toBe(h2.POLY_SIGNATURE);
+  it("needs keyId and apiKey", async () => {
+    await expect(signRequest({ method: "GET", pathWithQuery: "/", body: "", keyId: "", apiKey: KEY })).rejects.toThrow();
   });
 });

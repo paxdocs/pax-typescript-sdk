@@ -24,7 +24,7 @@ import { Resource } from "./base.js";
 
 export interface SandboxKeyMintParams {
   orgName: string;
-  contactEmail?: string;
+  contactHandle?: string;
 }
 
 export interface ApplyCreateParams {
@@ -51,10 +51,8 @@ export interface ApplyCreateParams {
  */
 export class SandboxKeysResource extends Resource {
   mint(params: SandboxKeyMintParams, opts?: RequestOptions): APIPromise<SandboxKeyResult> {
-    const body = {
-      org_name: params.orgName,
-      contact_email: params.contactEmail ?? null,
-    };
+    const body: Record<string, unknown> = { org_name: params.orgName };
+    if (params.contactHandle !== undefined) body.contact_handle = params.contactHandle;
     return this._apiPromise<SandboxKeyResult>(() =>
       this._http.request<Envelope<SandboxKeyResult>>(
         "POST",

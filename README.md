@@ -1,17 +1,15 @@
 # @predictasiax/api
 
-Official TypeScript / JavaScript SDK for the **PredictAsiaX Trader Track API** — Web3-native prediction markets, REST + WebSocket, Bearer `sk_live_*` auth (HMAC 5-header available for enterprise-provisioned partners), deterministic market IDs, envelope response, public Merkle audit chain.
+Official TypeScript / JavaScript SDK for the PredictAsiaX API gateway (`https://api.predictasiax.com`): REST + WebSocket, Bearer or HMAC auth, and an offline verifier for the public audit log.
 
 [![npm](https://img.shields.io/npm/v/@predictasiax/api.svg)](https://www.npmjs.com/package/@predictasiax/api)
 [![docs](https://img.shields.io/badge/docs-docs.predictasiax.com-blue)](https://docs.predictasiax.com)
 
-- **Fully typed.** Every response is a real TypeScript type — no `data as any`.
-- **Resource-oriented.** `pax.markets.list()`, `pax.orders.place()`, `pax.account.retrieve()`.
-- **Auto-pagination.** `for await (const m of pax.markets.list())` — the SDK walks pages for you.
-- **Isomorphic.** Node 18+, Bun, Deno, Cloudflare Workers, Vercel Edge, browsers.
-- **Retries + backoff** built-in for 429 / 5xx, respects `Retry-After`.
-- **AbortSignal, timeout, idempotency-key** on every method.
-- **Security-first.** HTTPS-only, auto-idempotency for real trading, response size cap, CRLF header guard, no hardcoded credentials — full posture in [SECURITY.md](./SECURITY.md).
+- **Resource-oriented.** `pax.markets.list()`, `pax.orders.place()`, `pax.account.balance()`, `pax.audit.verify()`.
+- **Isomorphic.** Node 18+, Bun, Deno, Cloudflare Workers, Vercel Edge, browsers (opt-in).
+- **Retries + backoff** for 429 / 5xx, respects `Retry-After`; one Idempotency-Key per call across retries.
+- **Security-first.** HTTPS-only, response size cap, CRLF header guard, protected auth headers — see [SECURITY.md](./SECURITY.md).
+- [Changelog](./CHANGELOG.md) — 3.0.0 is required to talk to the current gateway.
 
 ---
 
@@ -19,13 +17,9 @@ Official TypeScript / JavaScript SDK for the **PredictAsiaX Trader Track API** �
 
 ```bash
 npm install @predictasiax/api
-# or
-pnpm add @predictasiax/api
-# or
-bun add @predictasiax/api
 ```
 
-Node.js **≥ 18** required (native `fetch`). Also works in Bun 1.0+, Deno, Cloudflare Workers, Vercel Edge, and modern browsers.
+Node.js 18+ (native `fetch`). Also Bun, Deno, Cloudflare Workers, Vercel Edge, modern browsers.
 
 ---
 
@@ -34,27 +28,19 @@ Node.js **≥ 18** required (native `fetch`). Also works in Bun 1.0+, Deno, Clou
 ```ts
 import { PaxClient } from "@predictasiax/api";
 
-// 1. Mint an anonymous sandbox key (30 sec, no email, tier=self_serve)
-const bootstrap = new PaxClient({ apiKey: "anonymous" });
-const key = await bootstrap.sandboxKeys.mint({ orgName: "my-app" });
-console.log("Save this once:", key.api_key);  // sk_live_...
+// Public endpoints need no key
+const pub = new PaxClient();
+console.log(await pub.audit.status());
+console.log(await pub.markets.orderbook("hadjar-f1-2026"));
 
-// 2. Use the key
-const pax = new PaxClient({ apiKey: key.api_key });
+// Mint a sandbox key — the api_key is shown once, store it
+const minted = await pub.sandboxKeys.mint({ orgName: "my-app" });
 
-// Discovery
-const templates = await pax.templates.list({ category: "crypto", marketType: "fast" });
-const markets = await pax.markets.list({ category: "crypto", limit: 5 });
+const pax = new PaxClient({ apiKey: minted.api_key });   // Authorization: Bearer sk_live_...
+console.log(await pax.account.balance());
+console.log(await pax.account.positions());
 
-// Trade (capped at $10/order + $100/day on self_serve tier)
-const order = await pax.orders.place({
-  marketId: markets.data[0].id,
-  outcomeId: markets.data[0].outcomes[0].id,
-  side: "buy",
-  orderType: "market",
-  size: "10",
-});
-console.log("Filled:", order.id, order.avg_fill_price);
+const order = await pax.orders.place({ marketId: "hadjar-f1-2026", side: "yes", price: "0.05", size: "10" });
 ```
 
 More runnable examples: [`examples/`](./examples).
@@ -63,186 +49,91 @@ More runnable examples: [`examples/`](./examples).
 
 ## Authentication
 
-Three modes, auto-detected from your constructor arguments. **Bearer `sk_live_*` is the standard path for the vast majority of integrations** — read-only aggregators, creator profiles, automated trading, agent frameworks. HMAC 5-header signing is available to enterprise-provisioned partners (contact ops for the signing secret); it is not required for standard use.
+| Mode | Constructor | Sent on the wire |
+|------|-------------|------------------|
+| API key | `new PaxClient({ apiKey: "sk_live_..." })` | `Authorization: Bearer sk_live_...` |
+| HMAC signing | `new PaxClient({ apiKey: "sk_live_...", keyId: "api_..." })` | `PAX-ADDRESS`, `PAX-TIMESTAMP`, `PAX-NONCE`, `PAX-SIGNATURE` (the key is not sent) |
+| Session / OAuth | `new PaxClient({ bearerToken: "..." })` | `Authorization: Bearer ...` |
+| None | `new PaxClient()` | public endpoints only |
 
-### 1. Bearer `sk_live_*` (standard — start here)
+HMAC signature, exactly as the gateway verifies it:
 
-The canonical path. Capability is scoped by the `tier` flag on the key
-(`self_serve` for sandbox testing with $10/$100 caps; `read_live` /
-`trade_capped` / `trade_full` / `genesis` / `partner` for production).
-
-```ts
-const pax = new PaxClient({ apiKey: "sk_live_..." });
+```text
+canonical = timestamp + "\n" + nonce + "\n" + METHOD + "\n" + pathWithQuery + "\n" + body
+signature = base64(HMAC-SHA256(key = the full sk_live_ key, msg = canonical))
 ```
 
-Sent as `Authorization: Bearer sk_live_...` header (the legacy `X-Api-Key`
-header is still accepted for backward compat). Tier-mismatched operations
-reject with `PaxWrongEnvKeyError`.
+`timestamp` is Unix seconds (window ±300 s), `nonce` is single-use, `pathWithQuery` includes `/v1` and the query string. The SDK re-signs every attempt, retries included. `signRequest()` and `buildCanonical()` are exported for custom transports.
 
-### 2. OAuth 2.1 bearer token (hosted apps on behalf of a PAX user)
-
-Session-based, obtained via `connect.predictasiax.com` OAuth 2.1 + PKCE S256.
-Use for third-party apps acting on behalf of an end user.
-
-```ts
-const pax = new PaxClient({ bearerToken: "eyJ...", env: "production" });
-```
-
-Sent as `Authorization: Bearer <token>` header — same wire path as the
-`sk_live_*` bearer, differentiated by token format.
-
-### 3. HMAC 5-header (enterprise / ops-provisioned)
-
-Reserved for enterprise partners who need per-request replay guards on top of
-the transport-layer HTTPS. Requires ops provisioning of the HMAC signing
-secret into the server's KV store; any HMAC-shaped credential submitted
-without provisioning returns `401 AUTH_INVALID` with a directive to use
-Bearer. Not required for standard integrations.
-
-```ts
-const pax = new PaxClient({
-  apiKey: "sk_live_ABC",
-  secret: "your-64-char-secret",     // provisioned by ops
-  passphrase: "your-passphrase",     // provisioned by ops
-  env: "production",
-});
-```
-
-Signed with the 5-header pattern. Canonical header prefix is `PAX_*`
-(`PAX_ACCESS_KEY` / `PAX_TIMESTAMP` / `PAX_PASSPHRASE` / `PAX_SIGNATURE`);
-the legacy `POLY_*` prefix is still accepted server-side for backward compat
-and is the format this SDK currently emits — a `PAX_*`-emitting client is
-planned in a future SDK release. Server accepts ±30 s clock skew — sync your
-machine via NTP.
+`secret` / `passphrase` from 2.x are not part of the API and now throw with a migration hint.
 
 ---
 
-## Environments
+## Base URL
 
-All `env` values resolve to the same canonical origin — sandbox is a *tier*
-on the production API (`tier=self_serve` on the key), not a separate host.
-This lets you promote a sandbox integration to production by upgrading the
-key's tier — no code changes, no host switch.
-
-| `env`                    | Base URL                              |
-|--------------------------|---------------------------------------|
-| `production` (default)   | `https://api.predictasiax.com/v1`     |
-| `sandbox`                | `https://api.predictasiax.com/v1`     |
-
-Override completely with `baseUrl`. WebSocket: `wss://predictasiax.com/ws`
-for every env.
-
-Sandbox tier (`tier=self_serve`) enforces:
-- `$10` per-order notional cap
-- `$100` daily notional cap
-- Simulated fills at mid-price against live orderbook state
-- Same auth, same endpoints, same envelope shape as production
-- 30-day key expiry, refreshable via `pax.sandboxKeys.mint()`
-- 10× higher rate limits, 90-day key expiry
+The default is `https://api.predictasiax.com`; resource methods add `/v1/...`. A `baseUrl` ending in `/v1` is normalised, so paths never double to `/v1/v1`. Sandbox and production share the host: sandbox is a tier on the key (`tier=self_serve`) with per-order and per-day caps. WebSocket: `wss://predictasiax.com/ws`.
 
 ---
 
 ## Resources
 
-Every REST endpoint lives on a resource object:
-
 ```ts
-pax.markets      // discovery, candles, orderbook, public trades, creation
-pax.templates    // parameterized market blueprints
-pax.orders       // place / cancel / list your orders
-pax.account      // balances, positions, your trade history
-pax.keys         // programmatic key management
-pax.sandbox      // faucet, reset, mock oracle
-pax.health()     // top-level health check
+// Markets
+pax.markets.list({ category, q, limit, cursor })    // GET  /v1/markets (paginated)
+pax.markets.retrieve(id)                             // GET  /v1/markets/{id}
+pax.markets.categories()                             // GET  /v1/markets/categories
+pax.markets.orderbook(id)                            // GET  /v1/markets/{id}/orderbook      (public)
+pax.markets.priceHistory(id, { range: "7d" })        // GET  /v1/markets/{id}/price-history  (public)
+pax.markets.resolution(id)                           // GET  /v1/markets/{id}/resolution     (public)
+pax.markets.create({ title, rulesText, resolutionRule, primarySourceUrl,
+                     cutoffTimeMs, resolutionDeadlineMs })   // POST /v1/composer/markets
+pax.templates.list()                                 // GET  /v1/markets/templates
+
+// Orders — limit BUY of one outcome, price 0.01..0.99
+pax.orders.place({ marketId, side: "yes", price, size })     // POST   /v1/orders
+pax.orders.placeBatch([...])                                 // POST   /v1/orders/batch
+pax.orders.list({ limit })                                   // GET    /v1/orders
+pax.orders.history({ limit, cursor })                        // GET    /v1/orders/history
+pax.orders.cancel(orderId)                                   // DELETE /v1/orders/{id}
+pax.orders.cancelAll({ marketId })                           // POST   /v1/orders/cancel-all
+
+// Account
+pax.account.balance()      // GET /v1/balance
+pax.account.portfolio()    // GET /v1/portfolio
+pax.account.positions()    // GET /v1/positions
+
+// Fees, onboarding, revenue
+pax.fees.estimate({ size, price, ... })               // GET  /v1/fees/estimate
+pax.sandboxKeys.mint({ orgName, contactHandle })      // POST /v1/sandbox-keys
+pax.apply.create({ track, org, email })               // POST /v1/apply
+pax.apply.retrieve("ba_...")                          // GET  /v1/apply/{code}
+pax.settle.me({ address })                            // POST /v1/builders/me/settle
+pax.grants.list()                                     // GET  /v1/grants
 ```
 
-<details>
-<summary><strong>Markets</strong></summary>
+### Audit log verification
+
+Every platform event is hash-chained and batched into SHA-256 Merkle trees. Verify locally:
 
 ```ts
-// List — paginated, iterable
-for await (const m of pax.markets.list({ category: "crypto", status: "open" })) { ... }
+const r = await pub.audit.verify(1866215);
+// r.ok, r.checks = { event_hash, same_event, seq_in_batch, server_length_agrees, merkle }
 
-// Single market
-const market = await pax.markets.retrieve("m_abc");
-
-// Create from template
-const created = await pax.markets.create({
-  templateId: "crypto_price_binary_60s",
-  params: { asset: "BTC", strike_pct: 0.5 },
-});
-
-// Candles
-const candles = await pax.markets.candles("m_abc", {
-  outcomeId: "yes", interval: "1m", limit: 500,
-});
-
-// Orderbook L2
-const book = await pax.markets.orderbook("m_abc", { outcomeId: "yes", depth: 20 });
-
-// Public trade tape
-for await (const t of pax.markets.trades("m_abc", { limit: 100 })) { ... }
+// Low level
+import { AuditResource, expectedProofLength } from "@predictasiax/api";
+const proof = await pub.audit.getProof(1866215);
+const n = proof.batch.last_seq - proof.batch.first_seq + 1;
+AuditResource.verifyProof(proof.event_hash, proof.batch.merkle_root, proof.merkle_proof, expectedProofLength(n));
+AuditResource.verifyEventHash(await pub.audit.getEvent(1866215));  // sha256(prev_event_hash + canonical)
 ```
-</details>
 
-<details>
-<summary><strong>Orders + Account</strong></summary>
-
-```ts
-// Market order — fills immediately
-const filled = await pax.orders.place({
-  marketId: "m_abc", outcomeId: "yes",
-  side: "buy", orderType: "market", size: "10",
-}, { idempotencyKey: "ord-2026-08-10-abc" });
-
-// Limit order — GTC unless overridden
-const resting = await pax.orders.place({
-  marketId: "m_abc", outcomeId: "yes",
-  side: "buy", orderType: "limit", size: "10", price: "0.42",
-  timeInForce: "GTC",
-});
-
-await pax.orders.cancel(resting.id);
-
-// Your orders + trades — paginated
-for await (const o of pax.orders.list({ status: "open" })) { ... }
-for await (const t of pax.account.trades({ limit: 100 })) { ... }
-
-// Balances + positions
-const account = await pax.account.retrieve();
-const positions = await pax.account.positions();
-```
-</details>
-
-<details>
-<summary><strong>Keys + Sandbox</strong></summary>
-
-```ts
-// Create a new key — secret is only returned here, store it now
-const { id, secret, scopes } = await pax.keys.create({
-  name: "trader-bot", scopes: ["read", "trade"],
-});
-
-await pax.keys.list();
-await pax.keys.revoke(id);
-
-// Sandbox mint + Builder applications (anonymous, no auth required)
-const key = await pax.sandboxKeys.mint({ orgName: "my-app" });
-console.log("sk_live_ tier=self_serve:", key.api_key);  // shown ONCE
-
-const app = await pax.apply.create({ track: "rfb-telegram-bot", org: "my-team" });
-if (app.auto_provisioned) console.log("Auto-approved:", app.api_key);
-else                      console.log("Pending review, code:", app.application_code);
-
-const status = await pax.apply.retrieve(app.application_code);
-```
-</details>
+`verifyProof` requires the expected proof length: any other number of siblings is rejected, so an interior node cannot pass as a leaf. A root read from the same API proves internal consistency; for an independent check pass the anchored root (`pub.audit.getAnchor(batchNum)`) as `root`.
 
 ---
 
 ## Pagination
 
-Every `list` method returns a `PagePromise<T>` that supports **three** ergonomic styles:
+`pax.markets.list()` returns a `PagePromise<T>` that supports three styles:
 
 ```ts
 // (1) Async iterator — walks pages lazily. Best for large sets.
@@ -271,7 +162,7 @@ Every method accepts a second argument for per-request tuning:
 
 ```ts
 await pax.orders.place(
-  { marketId, outcomeId, side: "buy", orderType: "market", size: "10" },
+  { marketId, side: "yes", price: "0.42", size: "10" },
   {
     idempotencyKey: "unique-request-id",  // sent as HTTP header, dedupes retries
     signal: controller.signal,             // AbortSignal — cancels in flight
@@ -291,22 +182,21 @@ Idempotency-Key is sent as a real HTTP header (`Idempotency-Key: ...`), the same
 Await gives you the unwrapped data:
 
 ```ts
-const account = await pax.account.retrieve();
-console.log(account.balances);
+const balance = await pax.account.balance();
 ```
 
 If you need headers, status, or the request-id, use `.withResponse()`:
 
 ```ts
 const { data, response, requestId, status, headers } =
-  await pax.account.retrieve().withResponse();
+  await pax.account.balance().withResponse();
 console.log(headers.get("x-ratelimit-remaining"));
 ```
 
 Or `.asResponse()` for the raw Response only:
 
 ```ts
-const raw = await pax.account.retrieve().asResponse();
+const raw = await pax.account.balance().asResponse();
 ```
 
 ---
@@ -399,12 +289,12 @@ Features:
 
 | Runtime               | REST | WebSocket | Notes                              |
 |-----------------------|:----:|:---------:|-------------------------------------|
-| Node.js 18+           | ✅   | ✅        | Uses `node:crypto` + `ws` package.  |
-| Bun 1.0+              | ✅   | ✅        | Native fetch + WebSocket.           |
-| Deno                  | ✅   | ✅        | Import via `npm:@predictasiax/api`. |
-| Cloudflare Workers    | ✅   | ✅        | Uses WebCrypto + native WebSocket.  |
-| Vercel Edge Runtime   | ✅   | ✅        | Same as CF Workers.                 |
-| Modern browsers       | ⚠️   | ✅        | Requires `dangerouslyAllowBrowser: true` — server keys should not ship to end-users. |
+| Node.js 18+           | Yes  | Yes       | Uses `node:crypto` + `ws` package.  |
+| Bun 1.0+              | Yes  | Yes       | Native fetch + WebSocket.           |
+| Deno                  | Yes  | Yes       | Import via `npm:@predictasiax/api`. |
+| Cloudflare Workers    | Yes  | Yes       | Uses WebCrypto + native WebSocket.  |
+| Vercel Edge Runtime   | Yes  | Yes       | Same as CF Workers.                 |
+| Modern browsers       | Opt-in | Yes     | Requires `dangerouslyAllowBrowser: true` — server keys should not ship to end-users. |
 
 Inject a custom `fetch` for proxies or non-standard runtimes:
 
@@ -420,31 +310,24 @@ const pax = new PaxClient({
 
 ## TypeScript
 
-TypeScript **≥ 5.0** recommended. The SDK ships full `.d.ts` files. Every response type is exported:
-
-```ts
-import type {
-  Market, Order, Trade, Candle, Orderbook, Account, Position,
-  MarketTemplate, ApiKey, FaucetResult, HealthStatus,
-} from "@predictasiax/api";
-```
+TypeScript 5.0+ recommended; full `.d.ts` files ship with the package. Audit types (`AuditEvent`, `MerkleProof`, `AuditBatch`, `AuditAnchor`, `AuditVerification`) are exported.
 
 ---
 
 ## Security
 
-The SDK carries HMAC secrets and signs real-money trades — full threat model and guarantees live in [SECURITY.md](./SECURITY.md). Highlights:
+The SDK carries API keys and signs real-money trades — full threat model and guarantees live in [SECURITY.md](./SECURITY.md). Highlights:
 
 - **HTTPS-only** — `http://` is rejected on non-loopback hosts; `redirect: manual` refuses server-initiated downgrades.
-- **Auto Idempotency-Key** on every POST / PUT / PATCH — same key reused across retries, so a timed-out order is never placed twice.
+- **Auto Idempotency-Key** on every POST / PUT / PATCH / DELETE — same key reused across retries; `orders.place` also fixes `client_order_id` before the first attempt.
 - **Response size cap** (10 MB default) — bounded read, guards against unbounded streams from a compromised server or MITM.
 - **CRLF header-injection guard** — `\r` / `\n` in caller-supplied header names or values throws before the request leaves the SDK.
 - **`Cache-Control: no-store`** on every request — intermediary caches can't retain authenticated responses; callers cannot override.
-- **`clockOffsetMs`** — compensate for a drifted local clock without weakening the HMAC ±30 s window.
-- **Zero hardcoded credentials.** No env-var URL override, no auto-loading of `PAX_API_KEY` / `PAX_SECRET` — callers pass credentials explicitly, closing off supply-chain hijack via a malicious dependency setting `process.env`.
+- **`clockOffsetMs`** — compensate for a drifted local clock without weakening the HMAC ±300 s window.
+- **Zero hardcoded credentials.** No env-var URL override, no auto-loading of `PAX_API_KEY` — callers pass credentials explicitly, closing off supply-chain hijack via a malicious dependency setting `process.env`.
 - **Browser opt-in guard.** Constructor throws in a browser unless `dangerouslyAllowBrowser: true` — server-side keys never accidentally ship to end-users.
 
-Report vulnerabilities to **security@predictasiax.com** — never open a public issue.
+Report vulnerabilities as described in <https://predictasiax.com/.well-known/security.txt> — never open a public issue.
 
 ---
 

@@ -1,34 +1,20 @@
 /**
- * PaxClient — top-level entry point.
+ * PaxClient — top-level entry point for https://api.predictasiax.com.
  *
- * Auth modes (auto-detected from constructor):
- *   1. HMAC     — pass `apiKey` + `secret` + `passphrase`. Every request
- *                 signed with 5 POLY_* headers. Use for high-security trading.
- *   2. API Key  — pass only `apiKey`. Sent via `X-Api-Key` header.
- *   3. Bearer   — pass `bearerToken`. Session-based, browser/mobile.
- *
- * Resources hang off the client, e.g. `pax.markets.list()`, following
- * the Stripe/OpenAI/Anthropic convention.
+ * Credentials (pick one; none is fine for public endpoints):
+ *   - `apiKey: "sk_live_..."`                     → Authorization: Bearer sk_live_...
+ *   - `apiKey: "sk_live_...", keyId: "api_..."`   → HMAC request signing (PAX-* headers)
+ *   - `bearerToken: "..."`                        → session / OAuth token
  *
  * @example
  *     import { PaxClient } from "@predictasiax/api";
  *
- *     // Mint an anonymous sandbox key first (30 sec, no email):
- *     //   curl -X POST https://api.predictasiax.com/v1/sandbox-keys \
- *     //        -H 'Content-Type: application/json' -d '{"org_name":"my-app"}'
- *     //   → { api_key: "sk_live_...", tier: "self_serve", ... }
- *     const pax = new PaxClient({ apiKey: "sk_live_..." });
- *     const account = await pax.account.retrieve();
+ *     const pub = new PaxClient();
+ *     const check = await pub.audit.verify(1866215);      // offline audit checks
  *
- *     for await (const market of pax.markets.list({ category: "crypto" })) {
- *       console.log(market.id, market.title);
- *     }
- *
- *     const { data, response, requestId } =
- *       await pax.orders.place({
- *         marketId: "m_abc", outcomeId: "yes",
- *         side: "buy", orderType: "market", size: "10",
- *       }, { idempotencyKey: "ord_1" }).withResponse();
+ *     const pax = new PaxClient({ apiKey: "sk_live_...", keyId: "api_..." });
+ *     await pax.account.balance();
+ *     await pax.orders.place({ marketId: "hadjar-f1-2026", side: "yes", price: "0.05", size: "10" });
  */
 
 import { HttpClient, type HttpClientOptions, VERSION as HTTP_VERSION } from "./http.js";
@@ -37,7 +23,6 @@ import { AccountResource } from "./resources/account.js";
 import { AuditResource } from "./resources/audit.js";
 import { FeesResource } from "./resources/fees.js";
 import { GrantsResource } from "./resources/grants.js";
-import { KeysResource } from "./resources/keys.js";
 import { MarketsResource } from "./resources/markets.js";
 import { OrdersResource } from "./resources/orders.js";
 import { ApplyResource, SandboxKeysResource, SandboxResource } from "./resources/sandbox.js";
@@ -56,7 +41,6 @@ export class PaxClient {
   readonly templates: TemplatesResource;
   readonly orders: OrdersResource;
   readonly account: AccountResource;
-  readonly keys: KeysResource;
   readonly sandbox: SandboxResource;         // legacy namespace, kept for import compat
   readonly sandboxKeys: SandboxKeysResource; // POST /v1/sandbox-keys
   readonly apply: ApplyResource;             // POST /v1/apply + GET /v1/apply/{code}
@@ -65,13 +49,12 @@ export class PaxClient {
   readonly audit: AuditResource;             // v2.2+: public Merkle chain verifier (no-auth)
   readonly settle: SettleResource;           // v2.4+: claim accrued fee revenue
 
-  constructor(opts: PaxClientOptions) {
+  constructor(opts: PaxClientOptions = {}) {
     this._http = new HttpClient(opts);
     this.markets = new MarketsResource(this._http);
     this.templates = new TemplatesResource(this._http);
     this.orders = new OrdersResource(this._http);
     this.account = new AccountResource(this._http);
-    this.keys = new KeysResource(this._http);
     this.sandbox = new SandboxResource(this._http);
     this.sandboxKeys = new SandboxKeysResource(this._http);
     this.apply = new ApplyResource(this._http);
@@ -83,6 +66,7 @@ export class PaxClient {
 
   get baseUrl(): string { return this._http.baseUrl; }
   get userAgent(): string { return this._http.userAgent; }
+  get authMode(): string { return this._http.authMode; }
 
   /** GET /v1/health — top-level, not paginated, always safe. */
   health(opts?: RequestOptions): APIPromise<HealthStatus> {

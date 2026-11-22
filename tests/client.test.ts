@@ -39,39 +39,50 @@ describe("PaxClient — construction + auth", () => {
     expect(String((fetch as any).mock.calls[0][0])).toContain(PROD_BASE);
   });
 
-  it("sends X-Api-Key header when using apiKey only", async () => {
+  it("sends the API key as Authorization: Bearer (no X-Api-Key)", async () => {
     const fetch = mockFetch(200, { ok: true, data: {} });
-    const c = new PaxClient({ apiKey: "sk_test_dummy", env: "sandbox", maxRetries: 1, fetch });
+    const c = new PaxClient({ apiKey: "sk_test_dummy", maxRetries: 1, fetch });
     await c.health();
-    const init = (fetch as any).mock.calls[0][1] as RequestInit;
-    expect((init.headers as any)["X-Api-Key"]).toBe("sk_test_dummy");
+    const h = ((fetch as any).mock.calls[0][1] as RequestInit).headers as any;
+    expect(h.Authorization).toBe("Bearer sk_test_dummy");
+    expect(h["X-Api-Key"]).toBeUndefined();
   });
 
-  it("sends HMAC headers when secret provided", async () => {
+  it("paths carry exactly one /v1 prefix, even with a /v1 baseUrl", async () => {
+    for (const baseUrl of [undefined, "https://api.predictasiax.com/v1", "https://api.predictasiax.com/v1/"]) {
+      const fetch = mockFetch(200, { ok: true, data: {} });
+      const c = new PaxClient({ baseUrl, maxRetries: 1, fetch });
+      await c.health();
+      expect(String((fetch as any).mock.calls[0][0])).toBe("https://api.predictasiax.com/v1/health");
+    }
+  });
+
+  it("HMAC mode sends PAX-* headers verifiable like the gateway, no Authorization", async () => {
+    const { createHmac } = await import("node:crypto");
     const fetch = mockFetch(200, { ok: true, data: {} });
-    const c = new PaxClient({
-      apiKey: "sk_live_ABC",
-      secret: "s".repeat(64),
-      passphrase: "p",
-      env: "production",
-      maxRetries: 1,
-      fetch,
-    });
-    await c.health();
-    const init = (fetch as any).mock.calls[0][1] as RequestInit;
-    const headers = init.headers as any;
-    expect(headers.POLY_ACCESS_KEY).toBe("sk_live_ABC");
-    expect(headers.POLY_PASSPHRASE).toBe("p");
-    expect(headers.POLY_TIMESTAMP).toBeTruthy();
-    expect(headers.POLY_SIGNATURE).toBeTruthy();
+    const key = "sk_live_" + "c".repeat(40);
+    const c = new PaxClient({ apiKey: key, keyId: "api_0123456789ab", maxRetries: 1, fetch });
+    await c.orders.place({ marketId: "m1", side: "yes", price: "0.4", size: "3" });
+    const [url, init] = (fetch as any).mock.calls[0] as [string, RequestInit];
+    const h = init.headers as any;
+    expect(h.Authorization).toBeUndefined();
+    expect(h["PAX-ADDRESS"]).toBe("api_0123456789ab");
+    const u = new URL(url);
+    const canonical = [h["PAX-TIMESTAMP"], h["PAX-NONCE"], "POST", u.pathname + u.search, init.body].join("\n");
+    expect(h["PAX-SIGNATURE"]).toBe(createHmac("sha256", key).update(canonical).digest("base64"));
+    expect(Number(h["PAX-TIMESTAMP"])).toBeLessThan(1e11); // seconds, not ms
   });
 
-  it("throws when no credentials provided", () => {
-    expect(() => new PaxClient({} as any)).toThrow(/apiKey or bearerToken/);
+  it("no credentials is allowed (public endpoints) and sends no Authorization", async () => {
+    const fetch = mockFetch(200, { ok: true, data: {} });
+    await new PaxClient({ fetch, maxRetries: 1 }).audit.status();
+    expect(((fetch as any).mock.calls[0][1] as RequestInit).headers as any).not.toHaveProperty("Authorization");
   });
 
-  it("throws when secret without passphrase", () => {
-    expect(() => new PaxClient({ apiKey: "k", secret: "s".repeat(64) } as any)).toThrow(/passphrase/);
+  it("rejects legacy secret/passphrase, keyId without apiKey, and bad key prefixes", () => {
+    expect(() => new PaxClient({ apiKey: "sk_live_x", secret: "s", passphrase: "p" } as any)).toThrow(/keyId/);
+    expect(() => new PaxClient({ keyId: "api_x" })).toThrow();
+    expect(() => new PaxClient({ apiKey: "not-a-key" })).toThrow();
   });
 });
 
@@ -133,7 +144,7 @@ describe("PaxClient — request options", () => {
     const fetch = mockFetch(200, { ok: true, data: { id: "ord_1" } });
     const c = new PaxClient({ apiKey: "sk_test_dummy", env: "sandbox", maxRetries: 1, fetch });
     await c.orders.place(
-      { marketId: "m_1", outcomeId: "yes", side: "buy", orderType: "market", size: "10" },
+      { marketId: "m_1", side: "yes", price: "0.5", size: "10" },
       { idempotencyKey: "ord-abc-123" },
     );
     const [, init] = (fetch as any).mock.calls[0];
@@ -145,10 +156,10 @@ describe("PaxClient — request options", () => {
   it("extra headers merged but auth headers protected", async () => {
     const fetch = mockFetch(200, { ok: true, data: {} });
     const c = new PaxClient({ apiKey: "sk_test_real", env: "sandbox", maxRetries: 1, fetch });
-    await c.health({ headers: { "X-Correlation-ID": "abc", "X-Api-Key": "sk_hijacked" } });
+    await c.health({ headers: { "X-Correlation-ID": "abc", Authorization: "Bearer sk_hijacked" } });
     const init = (fetch as any).mock.calls[0][1] as RequestInit;
     expect((init.headers as any)["X-Correlation-ID"]).toBe("abc");
-    expect((init.headers as any)["X-Api-Key"]).toBe("sk_test_real");
+    expect((init.headers as any).Authorization).toBe("Bearer sk_test_real");
   });
 
   it("AbortSignal cancels in-flight requests", async () => {

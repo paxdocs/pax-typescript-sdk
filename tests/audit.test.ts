@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { createHash, randomBytes } from "node:crypto";
-import { AuditResource, sha256Pure } from "../src/resources/audit.js";
+import { readFileSync } from "node:fs";
+import { AuditResource, expectedProofLength, sha256Pure } from "../src/resources/audit.js";
+
+const FIXTURE = JSON.parse(readFileSync(new URL("./fixtures/audit_seq_1866215.json", import.meta.url), "utf8"));
 
 // Live-published batch #36937 (4 leaves, seq 1216790..1216793) and its anchored
 // merkle_root. The verifier hashes the RAW 32-byte digests (sorted-pair SHA-256),
@@ -31,26 +34,57 @@ describe("audit — Merkle inclusion verifier", () => {
 
   it("verifyProof (sync) accepts every valid leaf proof", () => {
     for (let i = 0; i < LEAVES.length; i++) {
-      expect(AuditResource.verifyProof(LEAVES[i], ROOT, PROOFS[i])).toBe(true);
+      expect(AuditResource.verifyProof(LEAVES[i], ROOT, PROOFS[i], 2)).toBe(true);
     }
   });
 
   it("verifyProofAsync accepts every valid leaf proof", async () => {
     for (let i = 0; i < LEAVES.length; i++) {
-      expect(await AuditResource.verifyProofAsync(LEAVES[i], ROOT, PROOFS[i])).toBe(true);
+      expect(await AuditResource.verifyProofAsync(LEAVES[i], ROOT, PROOFS[i], 2)).toBe(true);
     }
   });
 
   it("rejects a tampered leaf", async () => {
     const bad = "e" + LEAVES[0].slice(1);
-    expect(AuditResource.verifyProof(bad, ROOT, PROOFS[0])).toBe(false);
-    expect(await AuditResource.verifyProofAsync(bad, ROOT, PROOFS[0])).toBe(false);
+    expect(AuditResource.verifyProof(bad, ROOT, PROOFS[0], 2)).toBe(false);
+    expect(await AuditResource.verifyProofAsync(bad, ROOT, PROOFS[0], 2)).toBe(false);
   });
 
   it("rejects a tampered proof path", async () => {
     const badProof = [LEAVES[2], P23]; // wrong sibling
-    expect(AuditResource.verifyProof(LEAVES[0], ROOT, badProof)).toBe(false);
-    expect(await AuditResource.verifyProofAsync(LEAVES[0], ROOT, badProof)).toBe(false);
+    expect(AuditResource.verifyProof(LEAVES[0], ROOT, badProof, 2)).toBe(false);
+    expect(await AuditResource.verifyProofAsync(LEAVES[0], ROOT, badProof, 2)).toBe(false);
+  });
+
+  it("expectedProofLength", () => {
+    expect([1, 2, 3, 4, 5, 8, 9, 18].map(expectedProofLength)).toEqual([0, 1, 2, 2, 3, 3, 4, 5]);
+  });
+
+  it("rejects an interior node presented as a leaf (second-preimage)", async () => {
+    expect(hashPair(P01, P23)).toBe(ROOT);
+    expect(AuditResource.verifyProof(P01, ROOT, [P23], 2)).toBe(false);
+    expect(await AuditResource.verifyProofAsync(P01, ROOT, [P23], 2)).toBe(false);
+  });
+
+  it("rejects wrong length and non-32-byte elements", () => {
+    expect(AuditResource.verifyProof(LEAVES[0], ROOT, [...PROOFS[0], P01], 2)).toBe(false);
+    expect(AuditResource.verifyProof(LEAVES[0], ROOT, [LEAVES[1], P23.slice(0, -2)], 2)).toBe(false);
+    expect(AuditResource.verifyProof(LEAVES[0].slice(0, -2), ROOT, PROOFS[0], 2)).toBe(false);
+  });
+
+  it("live event: hash recipe + full verification", () => {
+    expect(AuditResource.verifyEventHash(FIXTURE.event)).toBe(true);
+    const r = AuditResource.verifyEvent(FIXTURE.event, FIXTURE.proof);
+    expect(r.ok).toBe(true);
+    expect(r.expectedProofLength).toBe(5);
+  });
+
+  it("live event: tampering is detected", () => {
+    expect(AuditResource.verifyEventHash({ ...FIXTURE.event, canonical: FIXTURE.event.canonical.replace('"NO"', '"YES"') })).toBe(false);
+    expect(AuditResource.verifyEventHash({ ...FIXTURE.event, seq: FIXTURE.event.seq + 1 })).toBe(false);
+    const truncated = { ...FIXTURE.proof, merkle_proof: FIXTURE.proof.merkle_proof.slice(0, -1) };
+    expect(AuditResource.verifyEvent(FIXTURE.event, truncated).ok).toBe(false);
+    expect(AuditResource.verifyEvent(FIXTURE.event, FIXTURE.proof, "0".repeat(64)).ok).toBe(false);
   });
 
   it("the old hex-string hashing does NOT match the root (regression guard)", () => {

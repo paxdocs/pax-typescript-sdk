@@ -1,7 +1,7 @@
 {
   "name": "@predictasiax/api",
-  "version": "2.5.1",
-  "description": "Official TypeScript SDK for the PredictAsiaX Trader Track API \u2014 Asia-native prediction market exchange. REST + WebSocket + HMAC 5-header signing + deterministic market IDs + envelope response + public Merkle audit-proof helper.",
+  "version": "3.0.0",
+  "description": "Official TypeScript SDK for the PredictAsiaX Trader Track API — Asia-native prediction market exchange. REST + WebSocket + HMAC 5-header signing + deterministic market IDs + envelope response + public Merkle audit-proof helper.",
   "keywords": [
     "predictasiax",
     "pax",
@@ -66,7 +66,6 @@
     "lint": "eslint src tests --ext .ts",
     "prepublishOnly": "npm run test && npm run build"
   },
-  "dependencies": {},
   "devDependencies": {
     "@types/node": "^20.11.0",
     "@types/ws": "^8.5.10",

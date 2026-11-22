@@ -1,30 +1,20 @@
 /**
- * Quickstart — sandbox lifecycle in ~15 lines.
+ * Quickstart — public reads, then authenticated reads.
  *
- *     export PAX_TEST_KEY="sk_test_..."
+ *     export PAX_API_KEY="sk_live_..."   # optional
  *     npx tsx examples/01_quickstart.ts
  */
 
 import { PaxClient } from "../src/index.js";
 
-const key = process.env.PAX_TEST_KEY;
-if (!key) throw new Error("Set PAX_TEST_KEY env var");
+const pub = new PaxClient();
+console.log("health:", await pub.health());
+console.log("audit:", (await pub.audit.status()).events);
+console.log("book:", await pub.markets.orderbook("hadjar-f1-2026"));
 
-const pax = new PaxClient({ apiKey: key, env: "sandbox" });
-
-// Top up sandbox balance.
-const faucet = await pax.sandbox.faucet();
-console.log("Balance:", faucet.balance_free, faucet.asset);
-
-// Discover a template.
-const templates = await pax.templates.list({ category: "crypto", marketType: "fast" });
-const template = templates[0];
-console.log("Template:", template?.id, template?.name);
-
-// List a few markets.
-const markets = await pax.markets.list({ category: "crypto", limit: 5 });
-console.log(`Markets: ${markets.data.length} on first page, hasMore=${markets.hasMore}`);
-
-// Reset sandbox state.
-const reset = await pax.sandbox.reset();
-console.log("Reset — balance now:", reset.balance_free);
+const key = process.env.PAX_API_KEY;
+if (key) {
+  const pax = new PaxClient({ apiKey: key });
+  console.log("balance:", await pax.account.balance());
+  console.log("positions:", await pax.account.positions());
+}

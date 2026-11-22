@@ -1,119 +1,98 @@
 /**
- * HMAC signing helpers — 5-header pattern with PAX-ADDRESS, PAX-TIMESTAMP, PAX-NONCE, PAX-SIGNATURE plus Content-Type.
+ * HMAC request signing for the PAX API gateway (https://api.predictasiax.com).
  *
- * Signature construction:
- *     message   = timestamp_ms + method_upper + path_with_query + body
- *     signature = base64(HMAC-SHA256(secret, message))
+ * What the gateway verifies:
  *
- * Headers sent:
- *     POLY_ACCESS_KEY: <key_id>
- *     POLY_TIMESTAMP:  <ms epoch>
- *     POLY_PASSPHRASE: <passphrase>
- *     POLY_SIGNATURE:  <base64 sig>
+ *     canonical = timestamp + "\n" + nonce + "\n" + METHOD + "\n" + pathWithQuery + "\n" + body
+ *     signature = base64(HMAC-SHA256(key = apiKey, msg = canonical))
  *
- * Server rejects with 401 INVALID_SIGNATURE if timestamp is more than
- * ±30 seconds from server clock — sync your machine via NTP.
+ *     PAX-ADDRESS:   <key id, e.g. api_0123456789ab>
+ *     PAX-TIMESTAMP: <unix seconds>          accepted window: ±300 s
+ *     PAX-NONCE:     <random, single use>    remembered for 600 s per key
+ *     PAX-SIGNATURE: <base64 signature>
  *
- * Runtime support:
- *   - Node.js 18+ / Bun / Deno   → node:crypto (via createHmac)
- *   - Browser / Cloudflare Workers / Vercel Edge → WebCrypto (subtle.sign)
+ * `apiKey` is the full `sk_live_...` string shown once at mint time; the key
+ * itself is never sent. `pathWithQuery` includes `/v1` and the query string.
+ * Sign every attempt afresh (new timestamp + nonce), retries included.
  *
- * `signRequest` is async because WebCrypto's subtle.sign is async.
+ * Runtime: WebCrypto when available (browsers, edge, Node 18+), else node:crypto.
  */
 
 export interface HmacHeaders {
-  POLY_ACCESS_KEY: string;
-  POLY_TIMESTAMP: string;
-  POLY_PASSPHRASE: string;
-  POLY_SIGNATURE: string;
+  "PAX-ADDRESS": string;
+  "PAX-TIMESTAMP": string;
+  "PAX-NONCE": string;
+  "PAX-SIGNATURE": string;
 }
 
 export interface SignInput {
   method: string;
-  path: string;
+  /** Path including `/v1` and the query string, exactly as sent. */
+  pathWithQuery: string;
+  /** Raw body exactly as sent ("" when there is none). */
   body: string;
+  /** Key id (`api_...`), sent as PAX-ADDRESS. */
   keyId: string;
-  secret: string;
-  passphrase: string;
-  timestampMs?: number;
+  /** Full `sk_live_...` key, used as the HMAC key. */
+  apiKey: string;
+  /** Unix seconds override (tests only). */
+  timestampSec?: number;
+  /** Nonce override (tests only). Never reuse a nonce. */
+  nonce?: string;
 }
 
-/** Return the canonical signing message (exposed for debugging). */
-export function buildMessage(method: string, path: string, body: string, timestampMs: number): string {
-  return `${timestampMs}${method.toUpperCase()}${path}${body || ""}`;
+/** Return the exact string the gateway signs (exposed for debugging). */
+export function buildCanonical(
+  timestamp: string | number,
+  nonce: string,
+  method: string,
+  pathWithQuery: string,
+  body: string,
+): string {
+  return [String(timestamp), nonce, method.toUpperCase(), pathWithQuery, body || ""].join("\n");
 }
 
-// ── Runtime detection ───────────────────────────────────────────────────────
-type NodeCrypto = { createHmac: (algo: string, key: string) => { update(m: string): { digest(enc: string): string } } };
-let _nodeCrypto: NodeCrypto | null = null;
-let _cryptoLoadAttempted = false;
-
-async function loadNodeCrypto(): Promise<NodeCrypto | null> {
-  if (_cryptoLoadAttempted) return _nodeCrypto;
-  _cryptoLoadAttempted = true;
-  try {
-    // Dynamic import so bundlers targeting the browser can tree-shake this out.
-    const mod = await import("node:crypto");
-    _nodeCrypto = { createHmac: mod.createHmac as NodeCrypto["createHmac"] };
-    return _nodeCrypto;
-  } catch {
-    return null;
+function randomNonce(): string {
+  const g = globalThis.crypto;
+  if (g && typeof g.getRandomValues === "function") {
+    const bytes = new Uint8Array(16);
+    g.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
   }
-}
-
-function hasSubtleCrypto(): boolean {
-  return typeof globalThis.crypto?.subtle?.sign === "function";
-}
-
-// ── WebCrypto path ──────────────────────────────────────────────────────────
-async function signWithWebCrypto(secret: string, message: string): Promise<string> {
-  const enc = new TextEncoder();
-  const key = await globalThis.crypto.subtle.importKey(
-    "raw",
-    enc.encode(secret),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"],
-  );
-  const sig = await globalThis.crypto.subtle.sign("HMAC", key, enc.encode(message));
-  return arrayBufferToBase64(sig);
+  throw new Error("No secure random source available for the HMAC nonce");
 }
 
 function arrayBufferToBase64(buf: ArrayBuffer): string {
   const bytes = new Uint8Array(buf);
-  // Prefer Buffer where available (Node), otherwise btoa in browsers.
   if (typeof Buffer !== "undefined") return Buffer.from(bytes).toString("base64");
   let bin = "";
   for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
   return globalThis.btoa(bin);
 }
 
-// ── Node crypto path ────────────────────────────────────────────────────────
-async function signWithNodeCrypto(secret: string, message: string): Promise<string> {
-  const nc = await loadNodeCrypto();
-  if (!nc) throw new Error("No HMAC backend — neither node:crypto nor WebCrypto available in this runtime");
-  return nc.createHmac("sha256", secret).update(message).digest("base64");
+async function hmacSha256Base64(key: string, message: string): Promise<string> {
+  const subtle = globalThis.crypto?.subtle;
+  if (subtle && typeof subtle.sign === "function") {
+    const enc = new TextEncoder();
+    const k = await subtle.importKey("raw", enc.encode(key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    return arrayBufferToBase64(await subtle.sign("HMAC", k, enc.encode(message)));
+  }
+  const mod = await import("node:crypto");
+  return mod.createHmac("sha256", key).update(message).digest("base64");
 }
 
-// ── Public API ──────────────────────────────────────────────────────────────
-/**
- * Sign a PAX request. Returns the four POLY_* headers.
- *
- * On Node this uses `node:crypto`; on browser / edge runtimes it falls back
- * to WebCrypto. Both paths are byte-for-byte identical because HMAC-SHA256
- * is deterministic.
- */
+/** Build the four PAX-* headers for one request attempt. */
 export async function signRequest(input: SignInput): Promise<HmacHeaders> {
-  const ts = String(input.timestampMs ?? Date.now());
-  const methodUpper = input.method.toUpperCase();
-  const message = ts + methodUpper + input.path + (input.body || "");
-  const signature = hasSubtleCrypto()
-    ? await signWithWebCrypto(input.secret, message)
-    : await signWithNodeCrypto(input.secret, message);
+  if (!input.keyId || !input.apiKey) {
+    throw new Error("HMAC signing needs both keyId (api_...) and apiKey (sk_live_...)");
+  }
+  const ts = String(Math.floor(input.timestampSec ?? Date.now() / 1000));
+  const nonce = input.nonce ?? randomNonce();
+  const canonical = buildCanonical(ts, nonce, input.method, input.pathWithQuery, input.body);
   return {
-    POLY_ACCESS_KEY: input.keyId,
-    POLY_TIMESTAMP: ts,
-    POLY_PASSPHRASE: input.passphrase,
-    POLY_SIGNATURE: signature,
+    "PAX-ADDRESS": input.keyId,
+    "PAX-TIMESTAMP": ts,
+    "PAX-NONCE": nonce,
+    "PAX-SIGNATURE": await hmacSha256Base64(input.apiKey, canonical),
   };
 }
