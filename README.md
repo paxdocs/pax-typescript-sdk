@@ -260,11 +260,12 @@ Tune with `maxRetries` on either the client or per-request.
 import { PaxWSClient } from "@predictasiax/api";
 
 const ws = new PaxWSClient({
-  apiKey: process.env.PAX_API_KEY!,
-  subscribeOnConnect: ["fast_tick", "trade_executed", "account"],
+  apiKey: process.env.PAX_API_KEY!,       // used over HTTPS only, never sent on the socket
+  subscribeOnConnect: ["fast_tick", "trade_executed"],
 });
 
 ws.on("fast_tick", (e) => { /* ... */ });
+ws.on("user_orders_update", (e) => { /* your account's order events */ });
 ws.on("trade_executed", (e) => { /* ... */ });
 ws.onError((err) => console.error(err));
 
@@ -276,11 +277,16 @@ ws.subscribe(["market_updated"]);   // dynamic subscription
 process.on("SIGINT", () => ws.close());
 ```
 
+Signing in: before every connect and reconnect the client calls `POST /v1/ws/token`
+(scope `orders:read`) and sends the single-use token in `AUTH`; the socket is then bound
+to the account your credential trades as. With an HMAC key or OAuth token, pass
+`tokenProvider: async () => (await pax.account.wsToken()).token` instead of `apiKey`.
+
 Features:
 - Auto-reconnect with full-jitter exponential backoff (1–60 s configurable)
 - Subscriptions are remembered locally and resent on every reconnect
 - AUTH + LOCALE re-issued on reconnect before subscriptions
-- JSON heartbeat every 25 s
+- JSON heartbeat (`{"type":"ping"}`) every 25 s
 - Isomorphic — native `WebSocket` in browsers / Deno / Bun / Edge, `ws` package in Node
 
 ---

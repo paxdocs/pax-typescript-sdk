@@ -1,5 +1,16 @@
 # @predictasiax/api Changelog
 
+## v3.1.0 — 2026-11-23
+
+### Added
+- `account.wsToken()` — `POST /v1/ws/token`, a single-use WebSocket sign-in token (15 min, scope `orders:read`).
+- `PaxWSClient` option `tokenProvider`, called on every connect and reconnect; `apiBaseUrl` for the token endpoint.
+
+### Fixed
+- `PaxWSClient({ apiKey })` sent the API key itself in `AUTH`, which the server rejected (and which put the key on the socket). It now mints a sign-in token over HTTPS for each connect; the key is never sent on the socket. A reconnect gets a new token (tokens work once).
+- The heartbeat sent `{"method":"PING"}`, which the server ignores; it now sends `{"type":"ping"}`.
+- `auth()` is async and fetches a fresh token when none is passed.
+
 ## v3.0.1 — 2026-11-23
 
 ### Security

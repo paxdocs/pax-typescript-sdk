@@ -13,9 +13,14 @@
  *   - `.connect()` returns a Promise that resolves on OPEN and rejects
  *     on the first connect failure (before entering the reconnect loop).
  *
+ * Private events (e.g. `user_orders_update`) need a sign-in token. API keys are
+ * never sent on the socket: the client mints a single-use token over REST
+ * (`POST /v1/ws/token`) before every connect and reconnect.
+ *
  * @example
  *     const ws = new PaxWSClient({ apiKey: "sk_live_...",
- *       subscribeOnConnect: ["fast_tick", "account"] });
+ *       subscribeOnConnect: ["fast_tick"] });
+ *     // HMAC keys / OAuth: tokenProvider: async () => (await client.account.wsToken()).token
  *     ws.on("fast_tick", (e) => console.log(e));
  *     await ws.connect();
  *     ws.subscribe(["trade_executed"]);
@@ -43,8 +48,17 @@ export type WsHandler = (evt: WsEvent) => void;
 export type WsErrorHandler = (err: Error) => void;
 
 export interface PaxWSClientOptions {
+  /** Bearer API key. Used only over HTTPS to mint a sign-in token per connect. */
   apiKey?: string;
+  /** Web session token from predictasiax.com, sent as-is in AUTH. */
   bearerToken?: string;
+  /**
+   * Returns a fresh single-use sign-in token (`POST /v1/ws/token`). Called on every
+   * connect and reconnect. Takes precedence over `apiKey` and `bearerToken`.
+   */
+  tokenProvider?: () => Promise<string>;
+  /** REST base used to mint tokens from `apiKey`. Default https://api.predictasiax.com */
+  apiBaseUrl?: string;
   env?: Env;
   url?: string;
   locale?: string;
@@ -110,6 +124,8 @@ export class PaxWSClient {
   readonly url: string;
   private readonly apiKey?: string;
   private readonly bearerToken?: string;
+  private readonly tokenProvider?: () => Promise<string>;
+  private readonly apiBaseUrl: string;
   private locale?: string;
   private readonly reconnect: boolean;
   private readonly backoffMinSec: number;
@@ -133,6 +149,8 @@ export class PaxWSClient {
   constructor(opts: PaxWSClientOptions = {}) {
     this.apiKey = opts.apiKey;
     this.bearerToken = opts.bearerToken;
+    this.apiBaseUrl = (opts.apiBaseUrl ?? "https://api.predictasiax.com").replace(/\/+$/, "");
+    this.tokenProvider = opts.tokenProvider ?? (opts.apiKey ? () => this._mintWithApiKey() : undefined);
     this.locale = opts.locale;
     const env = (opts.env ?? "production").toLowerCase();
     this.url = requireSecureWsUrl(opts.url ?? ENV_URLS[env] ?? ENV_URLS.production);
@@ -183,9 +201,10 @@ export class PaxWSClient {
     if (this.isOpen()) this._send({ method: "UNSUBSCRIBE", params: channels });
   }
 
-  auth(token?: string): void {
-    const tok = token ?? this.apiKey ?? this.bearerToken;
-    if (!tok) throw new Error("No auth token — pass token, apiKey, or bearerToken");
+  /** Send AUTH now: with `token`, else a fresh one from tokenProvider / apiKey, else bearerToken. */
+  async auth(token?: string): Promise<void> {
+    const tok = token ?? (await this._signInToken());
+    if (!tok) throw new Error("No auth token — pass token, tokenProvider, apiKey, or bearerToken");
     this._send({ method: "AUTH", token: tok });
   }
 
@@ -258,6 +277,23 @@ export class PaxWSClient {
   }
 
   // ── Internals ────────────────────────────────────────────────────────────
+  private async _signInToken(): Promise<string | undefined> {
+    if (this.tokenProvider) return this.tokenProvider();
+    return this.bearerToken;
+  }
+
+  private async _mintWithApiKey(): Promise<string> {
+    const res = await fetch(`${this.apiBaseUrl}/v1/ws/token`, {
+      method: "POST",
+      headers: { "Authorization": `Bearer ${this.apiKey}`, "Content-Type": "application/json" },
+      body: "{}",
+    });
+    const body = (await res.json().catch(() => ({}))) as { data?: { token?: string }; error?: { code?: string } };
+    const tok = body?.data?.token;
+    if (!res.ok || !tok) throw new Error(`ws token mint failed: HTTP ${res.status} ${body?.error?.code ?? ""}`.trim());
+    return tok;
+  }
+
   private _send(obj: unknown): void {
     if (!this.ws || this.ws.readyState !== WS_OPEN) {
       throw new Error("WS not open — call connect() first, or subscribe() which queues.");
@@ -274,25 +310,34 @@ export class PaxWSClient {
     return new Promise<void>((resolve, reject) => {
       let openedOnce = false;
 
-      ws.onopen = (): void => {
+      ws.onopen = async (): Promise<void> => {
         this.state = "open";
         openedOnce = true;
         this.backoffCurrent = this.backoffMinSec;
 
         // Rehydrate: AUTH → LOCALE → SUBSCRIBE (order matters — auth first so
-        // the server accepts private channels).
-        const authTok = this.apiKey ?? this.bearerToken;
+        // the server accepts private channels). Sign-in tokens are single-use, so
+        // a fresh one is fetched for every connect.
+        let authTok: string | undefined;
+        try {
+          authTok = await this._signInToken();
+        } catch (e) {
+          const err = e instanceof Error ? e : new Error(String(e));
+          for (const h of this.errorHandlers) {
+            try { h(err); } catch { /* swallow */ }
+          }
+        }
+        if (ws.readyState !== WS_OPEN) return;
         if (authTok) ws.send(JSON.stringify({ method: "AUTH", token: authTok }));
         if (this.locale) ws.send(JSON.stringify({ method: "LOCALE", locale: this.locale }));
         if (this.subscriptions.size > 0) {
           ws.send(JSON.stringify({ method: "SUBSCRIBE", params: [...this.subscriptions] }));
         }
 
-        // Heartbeat: browsers can't send pings, so we send a JSON ping frame.
-        // Node's `ws` module gets the same treatment — server treats both.
+        // Heartbeat: the server answers {"type":"ping"} with {"type":"pong"}.
         this.pingTimer = setInterval(() => {
           if (ws.readyState === WS_OPEN) {
-            try { ws.send(JSON.stringify({ method: "PING", ts: Date.now() })); } catch { /* ignore */ }
+            try { ws.send(JSON.stringify({ type: "ping" })); } catch { /* ignore */ }
           }
         }, this.pingIntervalMs);
 
