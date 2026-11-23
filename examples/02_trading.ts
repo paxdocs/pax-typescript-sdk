@@ -18,7 +18,7 @@ console.log("balance:", await pax.account.balance());
 try {
   // Limit BUY of the YES outcome. client_order_id is generated once, so a
   // retried request can never place a second order.
-  const order = await pax.orders.place({ marketId: "hadjar-f1-2026", side: "yes", price: "0.02", size: "1" });
+  const order = await pax.orders.place({ marketId: "hadjar-f1-2026", side: "yes", price: "0.02", size: "50" });
   console.log("order:", order);
   console.log("open:", await pax.orders.list({ limit: 10 }));
   await pax.orders.cancelAll({ marketId: "hadjar-f1-2026" });

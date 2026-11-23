@@ -40,7 +40,7 @@ const pax = new PaxClient({ apiKey: minted.api_key });   // Authorization: Beare
 console.log(await pax.account.balance());
 console.log(await pax.account.positions());
 
-const order = await pax.orders.place({ marketId: "hadjar-f1-2026", side: "yes", price: "0.05", size: "10" });
+const order = await pax.orders.place({ marketId: "hadjar-f1-2026", side: "yes", price: "0.05", size: "20" });
 ```
 
 More runnable examples: [`examples/`](./examples).
