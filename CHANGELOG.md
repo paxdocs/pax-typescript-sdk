@@ -1,5 +1,13 @@
 # @predictasiax/api Changelog
 
+## v3.0.1 — 2026-11-23
+
+### Security
+- `PaxWSClient` accepts only `wss://` URLs; `ws://` is accepted for a loopback host only. The AUTH frame carries the credential. (REST `baseUrl` already required `https://`.)
+- `attachRef()`: first write wins. A `?ref=` in the URL is persisted only when no ref is stored yet, so a later link cannot replace the referral that brought the user in. An explicit `ref` option (or `clearRef()` first) still replaces it. The previous code overwrote the stored ref on every URL hit, contrary to its own documentation.
+- `verifyEvent` adds a `fields_match_canonical` check: `seq`, `event_type`, `payload`, `event_id`, `emitter`, `schema_version` and `idempotency_key` in the response must equal the values inside the hashed `canonical`. Numbers compare by value (the API serves numbers beyond double precision as decimal strings). New export `fieldsMatchCanonical`.
+- When the API withholds `canonical` (public view of an event that names an account), `verifyEvent` returns `ok: false` and says only Merkle inclusion was checked.
+
 ## v3.0.0 — 2026-11-23
 
 2.x could not authenticate against the gateway. This release aligns the SDK with what `https://api.predictasiax.com` actually serves.

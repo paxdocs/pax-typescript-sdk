@@ -67,7 +67,7 @@ export type {
 } from "./resources/orders.js";
 export { FeesResource } from "./resources/fees.js";
 export type { FeeEstimateParams, FeeEstimate } from "./resources/fees.js";
-export { AuditResource, expectedProofLength } from "./resources/audit.js";
+export { AuditResource, expectedProofLength, fieldsMatchCanonical } from "./resources/audit.js";
 export type { AuditStatus, AuditBatch, AuditAnchor, AuditEvent, MerkleProof, AuditVerification } from "./resources/audit.js";
 export { AccountResource } from "./resources/account.js";
 export { SettleResource } from "./resources/settle.js";

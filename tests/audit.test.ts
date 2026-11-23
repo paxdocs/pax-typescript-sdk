@@ -134,3 +134,26 @@ describe("audit — pure-JS SHA-256 fallback parity with node:crypto", () => {
     expect(Buffer.from(root).toString("hex")).toBe(ROOT);
   });
 });
+
+describe("3.0.1 field binding", () => {
+  it("rejects a payload that differs from canonical", () => {
+    const ev = JSON.parse(JSON.stringify(FIXTURE.event));
+    ev.payload.result = ev.payload.result === "YES" ? "NO" : "YES";
+    const r = AuditResource.verifyEvent(ev, FIXTURE.proof);
+    expect(r.checks.event_hash).toBe(true);
+    expect(r.checks.fields_match_canonical).toBe(false);
+    expect(r.ok).toBe(false);
+  });
+  it("accepts lossless decimal strings for numbers", () => {
+    const ev = JSON.parse(JSON.stringify(FIXTURE.event));
+    const c = JSON.parse(ev.canonical);
+    for (const [k, v] of Object.entries(c.payload)) if (typeof v === "number" && !Number.isInteger(v)) ev.payload[k] = String(v);
+    expect(AuditResource.verifyEvent(ev, FIXTURE.proof).ok).toBe(true);
+  });
+  it("reports withheld canonical as not ok", () => {
+    const ev = { ...JSON.parse(JSON.stringify(FIXTURE.event)), canonical: null, canonical_withheld: true };
+    const r = AuditResource.verifyEvent(ev, FIXTURE.proof);
+    expect(r.ok).toBe(false);
+    expect(r.checks.merkle).toBe(true);
+  });
+});

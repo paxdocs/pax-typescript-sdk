@@ -297,3 +297,23 @@ describe("security — redirect + protected headers", () => {
     expect((init.headers as any)["Idempotency-Key"]).toBe("real-key");
   });
 });
+
+describe("3.0.1 transport + attribution", () => {
+  it("WS client rejects plaintext ws:// for remote hosts", async () => {
+    const { PaxWSClient } = await import("../src/ws-client.js");
+    expect(() => new PaxWSClient({ url: "ws://predictasiax.com/ws" })).toThrow(/wss/);
+    expect(() => new PaxWSClient({ url: "ws://localhost:9000/ws" })).not.toThrow();
+  });
+  it("attachRef: URL ref does not overwrite a stored ref", async () => {
+    const { attachRef, clearRef } = await import("../src/attach-ref.js");
+    clearRef();
+    const first = attachRef({ storage: "memory", url: "https://x.test/?ref=BLD_first" });
+    expect(first.ref).toBe("BLD_first");
+    const second = attachRef({ storage: "memory", url: "https://x.test/?ref=BLD_attacker" });
+    expect(second.ref).toBe("BLD_first");
+    expect(second.persisted).toBe(false);
+    const explicit = attachRef({ storage: "memory", ref: "BLD_explicit" });
+    expect(explicit.ref).toBe("BLD_explicit");
+    clearRef();
+  });
+});

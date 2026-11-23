@@ -130,11 +130,13 @@ function _parseRefFromUrl(url: string | undefined, param: string): string | null
 /**
  * Detect + persist a builder ref, then return headers ready for PaxClient.
  *
- * Precedence: explicit `ref` opt → URL `?ref=` → cookie → localStorage →
- * in-memory (this process) → none.
+ * Precedence: explicit `ref` opt → stored ref (cookie → localStorage →
+ * in-memory) → URL `?ref=` → none.
  *
- * When a fresh value is found in URL / explicit, it is persisted according
- * to `storage` (default `cookie` in the browser, `memory` server-side).
+ * First write wins: a `?ref=` in the URL is persisted only when no ref is
+ * stored yet, so a later link cannot silently replace the referral that
+ * brought the user in (same sticky semantics as the server). Only an explicit
+ * `ref` option, or `clearRef()` first, replaces a stored value.
  */
 export function attachRef(opts: AttachRefOptions = {}): AttachRefResult {
   const param = opts.queryParam ?? "ref";
@@ -150,24 +152,20 @@ export function attachRef(opts: AttachRefOptions = {}): AttachRefResult {
     }
   }
 
-  // 2. URL
+  // 2. Already stored (first write wins)
+  const ck = _sanitize(_readCookie(key));
+  if (ck) return { ref: ck, headers: { [HEADER_NAME]: ck }, persisted: false, source: "cookie" };
+  const ls = _sanitize(_readLocalStorage(key));
+  if (ls) return { ref: ls, headers: { [HEADER_NAME]: ls }, persisted: false, source: "localStorage" };
+  const mem = _sanitize(_memoryStore);
+  if (mem) return { ref: mem, headers: { [HEADER_NAME]: mem }, persisted: false, source: "memory" };
+
+  // 3. URL — persisted only because nothing was stored
   const urlRef = _parseRefFromUrl(opts.url, param);
   if (urlRef) {
     _persist(urlRef, key, storage, opts);
     return { ref: urlRef, headers: { [HEADER_NAME]: urlRef }, persisted: true, source: "url" };
   }
-
-  // 3. Cookie
-  const ck = _sanitize(_readCookie(key));
-  if (ck) return { ref: ck, headers: { [HEADER_NAME]: ck }, persisted: false, source: "cookie" };
-
-  // 4. localStorage
-  const ls = _sanitize(_readLocalStorage(key));
-  if (ls) return { ref: ls, headers: { [HEADER_NAME]: ls }, persisted: false, source: "localStorage" };
-
-  // 5. In-memory
-  const mem = _sanitize(_memoryStore);
-  if (mem) return { ref: mem, headers: { [HEADER_NAME]: mem }, persisted: false, source: "memory" };
 
   return { ref: null, headers: {}, persisted: false, source: "none" };
 }

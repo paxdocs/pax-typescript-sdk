@@ -87,6 +87,25 @@ async function resolveWebSocketCtor(
   return wsModule.WebSocket as unknown as new (url: string) => UniversalWS;
 }
 
+
+/**
+ * The AUTH frame carries the credential, so only `wss://` is accepted.
+ * `ws://` is allowed for a loopback host (local development) only.
+ */
+export function requireSecureWsUrl(url: string): string {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    throw new Error(`Invalid WebSocket url: ${url}`);
+  }
+  if (u.protocol === "wss:") return url;
+  const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  const loopback = host === "localhost" || host === "127.0.0.1" || host === "::1" || host.endsWith(".localhost");
+  if (u.protocol === "ws:" && loopback) return url;
+  throw new Error(`WebSocket url must use wss:// (ws:// is accepted only for localhost); got ${u.protocol}//${u.hostname}`);
+}
+
 export class PaxWSClient {
   readonly url: string;
   private readonly apiKey?: string;
@@ -116,7 +135,7 @@ export class PaxWSClient {
     this.bearerToken = opts.bearerToken;
     this.locale = opts.locale;
     const env = (opts.env ?? "production").toLowerCase();
-    this.url = opts.url ?? ENV_URLS[env] ?? ENV_URLS.production;
+    this.url = requireSecureWsUrl(opts.url ?? ENV_URLS[env] ?? ENV_URLS.production);
     this.reconnect = opts.reconnect ?? true;
     this.backoffMinSec = opts.backoffMinSec ?? 1;
     this.backoffMaxSec = opts.backoffMaxSec ?? 60;

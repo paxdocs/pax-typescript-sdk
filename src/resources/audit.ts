@@ -322,6 +322,8 @@ export class AuditResource extends Resource {
   static verifyEvent(event: AuditEvent, proof: MerkleProof, root?: string): AuditVerification {
     const checks: Record<string, boolean> = {};
     checks.event_hash = AuditResource.verifyEventHash(event);
+    // The hash proves only `canonical`; the fields a caller reads must be the ones it commits to.
+    checks.fields_match_canonical = fieldsMatchCanonical(event);
     checks.same_event =
       proof.seq === event.seq && String(proof.event_hash).toLowerCase() === String(event.event_hash).toLowerCase();
     const first = Number(proof.batch?.first_seq);
@@ -338,6 +340,17 @@ export class AuditResource extends Resource {
       event.event_hash, root ?? proof.batch.merkle_root, proof.merkle_proof, expLen,
     );
     const failed = Object.entries(checks).filter(([, v]) => !v).map(([k]) => k);
+    if ((event as any).canonical_withheld) {
+      return {
+        ok: false,
+        checks,
+        leafCount,
+        expectedProofLength: expLen,
+        reason:
+          "canonical withheld for this event (account identifiers redacted); only Merkle inclusion was checked. " +
+          "Fetch it with the key of the account it names to verify content.",
+      };
+    }
     return {
       ok: failed.length === 0,
       checks,
@@ -387,4 +400,39 @@ export class AuditResource extends Resource {
     }
     return bytesToHex(hash) === root.toLowerCase();
   }
+}
+
+const BOUND_FIELDS = ["seq", "event_type", "payload", "event_id", "emitter", "schema_version", "idempotency_key"] as const;
+const NUMERIC_RE = /^-?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
+
+/** Value-equality: numbers compare by value; the API serves numbers beyond double precision as decimal strings. */
+function normForCompare(v: unknown): unknown {
+  if (v === null || typeof v === "boolean") return v;
+  if (typeof v === "number") return ["n", v];
+  if (typeof v === "string") return NUMERIC_RE.test(v.trim()) ? ["n", Number(v)] : ["s", v];
+  if (Array.isArray(v)) return v.map(normForCompare);
+  if (typeof v === "object") {
+    const o: Record<string, unknown> = {};
+    for (const k of Object.keys(v as object).sort()) o[k] = normForCompare((v as any)[k]);
+    return o;
+  }
+  return v;
+}
+
+/** True when every bound top-level field equals its value inside the hashed `canonical`. */
+export function fieldsMatchCanonical(event: Partial<AuditEvent>): boolean {
+  if (typeof event.canonical !== "string") return false;
+  let c: any;
+  try {
+    c = JSON.parse(event.canonical);
+  } catch {
+    return false;
+  }
+  if (!c || typeof c !== "object" || Array.isArray(c)) return false;
+  for (const f of BOUND_FIELDS) {
+    if (!(f in event)) continue;
+    if (!(f in c)) return false;
+    if (JSON.stringify(normForCompare(c[f])) !== JSON.stringify(normForCompare((event as any)[f]))) return false;
+  }
+  return true;
 }
