@@ -1,5 +1,19 @@
 # @predictasiax/api Changelog
 
+## v3.2.0 — 2026-11-24
+
+### Added
+- `AuditResource.verifyChain(events)`: checks that a range of events forms one unbroken chain (contiguous seqs, each `prev_event_hash` equal to the previous `event_hash`, every `event_hash` recomputes). Reports `seq_gap`, `prev_hash_mismatch`, `event_hash_invalid` and `duplicate_seq`.
+- `verifyEvent` results carry `rootSource` (`"proof"` or `"provided"`) and `independent`. A root taken from the proof response only shows the API agrees with itself; pass the anchored root for an independent check.
+- `ApplicationResult` types the fields `/v1/apply` returns (`builder_id`, `app_id`, `api_key_id`, `client_id`, `tier`, `caps`, `portal_url`, `notice`) and the `approved` status.
+
+### Fixed
+- `fields_match_canonical` compared numbers as doubles, so two amounts that differ only beyond ~16 significant digits (or beyond 2^53) were treated as equal. `canonical` is now parsed losslessly and numbers compare as exact decimals.
+- A 3xx response was treated as success. It now throws `UNEXPECTED_REDIRECT`.
+- A 2xx response whose body is only an `error` object (no `data`, `ok` not true) was returned as data; it now throws.
+- `PaxWSClient`: `auth_denied` and `force_logout` frames were delivered only to `on(...)` handlers, so private channels could go quiet while the client looked healthy. They now also reach `onError` (`WS_AUTH_DENIED`, `WS_FORCE_LOGOUT`).
+- `PaxWSClient` `apiBaseUrl` (where the API key is sent to mint a token) is held to the same rule as `baseUrl`: `https://`, cleartext only for loopback, no credentials in the URL. The token request no longer follows redirects.
+
 ## v3.1.0 — 2026-11-23
 
 ### Added

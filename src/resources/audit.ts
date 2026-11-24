@@ -111,6 +111,25 @@ export interface AuditVerification {
   leafCount?: number;
   expectedProofLength?: number;
   reason: string | null;
+  /**
+   * Where the Merkle root came from. "provided": the caller passed one (e.g. an anchored
+   * root) — an independent check. "proof": none was passed, so the root is the one inside
+   * the same API response; that proves the response is internally consistent, not that the
+   * API is honest. `independent` is true only for "provided".
+   */
+  rootSource?: "provided" | "proof";
+  independent?: boolean;
+}
+
+/** Result of AuditResource.verifyChain over consecutive events. */
+export interface AuditChainVerification {
+  ok: boolean;
+  /** Events checked, in seq order. */
+  count: number;
+  firstSeq: number | null;
+  lastSeq: number | null;
+  /** Every problem found: a seq gap, a prev_event_hash that is not the previous event_hash, or an event whose own hash fails. */
+  breaks: Array<{ seq: number; problem: "seq_gap" | "prev_hash_mismatch" | "event_hash_invalid" | "duplicate_seq" }>;
 }
 
 // ── Internal byte helpers (shared by verifyProof + verifyProofAsync) ─────────
@@ -321,6 +340,7 @@ export class AuditResource extends Resource {
   /** Run all checks for one event given getEvent() + getProof() data. */
   static verifyEvent(event: AuditEvent, proof: MerkleProof, root?: string): AuditVerification {
     const checks: Record<string, boolean> = {};
+    const rootSource: "provided" | "proof" = root ? "provided" : "proof";
     checks.event_hash = AuditResource.verifyEventHash(event);
     // The hash proves only `canonical`; the fields a caller reads must be the ones it commits to.
     checks.fields_match_canonical = fieldsMatchCanonical(event);
@@ -329,7 +349,7 @@ export class AuditResource extends Resource {
     const first = Number(proof.batch?.first_seq);
     const last = Number(proof.batch?.last_seq);
     if (!Number.isInteger(first) || !Number.isInteger(last) || last < first) {
-      return { ok: false, checks, reason: "proof.batch is missing first_seq/last_seq" };
+      return { ok: false, checks, reason: "proof.batch is missing first_seq/last_seq", rootSource, independent: rootSource === "provided" };
     }
     const leafCount = last - first + 1;
     const expLen = expectedProofLength(leafCount);
@@ -346,6 +366,8 @@ export class AuditResource extends Resource {
         checks,
         leafCount,
         expectedProofLength: expLen,
+        rootSource,
+        independent: rootSource === "provided",
         reason:
           "canonical withheld for this event (account identifiers redacted); only Merkle inclusion was checked. " +
           "Fetch it with the key of the account it names to verify content.",
@@ -357,6 +379,38 @@ export class AuditResource extends Resource {
       leafCount,
       expectedProofLength: expLen,
       reason: failed.length ? `failed: ${failed.join(", ")}` : null,
+      rootSource,
+      independent: rootSource === "provided",
+    };
+  }
+
+  /**
+   * Check that consecutive events form one unbroken hash chain: seqs are contiguous, each
+   * event's prev_event_hash is the previous event's event_hash, and every event's own
+   * event_hash recomputes. verifyEvent checks one event against itself and its proof; it
+   * cannot see a deleted or reordered predecessor — this can, over the range you pass.
+   * Pass events from getEvent()/listEvents for a contiguous seq range (any order).
+   */
+  static verifyChain(events: Array<Pick<AuditEvent, "seq" | "prev_event_hash" | "event_hash" | "canonical">>): AuditChainVerification {
+    const sorted = [...events].sort((a, b) => Number(a.seq) - Number(b.seq));
+    const breaks: AuditChainVerification["breaks"] = [];
+    for (let k = 0; k < sorted.length; k++) {
+      const e = sorted[k]!;
+      if (!AuditResource.verifyEventHash(e)) breaks.push({ seq: Number(e.seq), problem: "event_hash_invalid" });
+      if (k === 0) continue;
+      const p = sorted[k - 1]!;
+      if (Number(e.seq) === Number(p.seq)) { breaks.push({ seq: Number(e.seq), problem: "duplicate_seq" }); continue; }
+      if (Number(e.seq) !== Number(p.seq) + 1) breaks.push({ seq: Number(e.seq), problem: "seq_gap" });
+      else if (String(e.prev_event_hash).toLowerCase() !== String(p.event_hash).toLowerCase()) {
+        breaks.push({ seq: Number(e.seq), problem: "prev_hash_mismatch" });
+      }
+    }
+    return {
+      ok: sorted.length > 0 && breaks.length === 0,
+      count: sorted.length,
+      firstSeq: sorted.length ? Number(sorted[0]!.seq) : null,
+      lastSeq: sorted.length ? Number(sorted[sorted.length - 1]!.seq) : null,
+      breaks,
     };
   }
 
@@ -405,11 +459,91 @@ export class AuditResource extends Resource {
 const BOUND_FIELDS = ["seq", "event_type", "payload", "event_id", "emitter", "schema_version", "idempotency_key"] as const;
 const NUMERIC_RE = /^-?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
 
-/** Value-equality: numbers compare by value; the API serves numbers beyond double precision as decimal strings. */
+/** A JSON number kept as its source text (see parseLossless). */
+class JsonNumber {
+  constructor(readonly text: string) {}
+}
+
+/**
+ * JSON.parse that keeps every number as its exact source text. `JSON.parse` turns numbers
+ * into doubles, which silently drops digits past ~16 significant figures — two different
+ * amounts can then compare equal. Throws on malformed input.
+ */
+export function parseLossless(text: string): unknown {
+  let i = 0;
+  const ws = () => { while (i < text.length && " \t\n\r".includes(text[i]!)) i++; };
+  const fail = (): never => { throw new SyntaxError("invalid JSON at " + i); };
+  const value = (): unknown => {
+    ws();
+    const ch = text[i];
+    if (ch === "{") {
+      i++; const o: Record<string, unknown> = {}; ws();
+      if (text[i] === "}") { i++; return o; }
+      for (;;) {
+        ws(); if (text[i] !== "\"") fail();
+        const k = str(); ws(); if (text[i] !== ":") fail(); i++;
+        o[k] = value(); ws();
+        if (text[i] === ",") { i++; continue; }
+        if (text[i] === "}") { i++; return o; }
+        fail();
+      }
+    }
+    if (ch === "[") {
+      i++; const a: unknown[] = []; ws();
+      if (text[i] === "]") { i++; return a; }
+      for (;;) {
+        a.push(value()); ws();
+        if (text[i] === ",") { i++; continue; }
+        if (text[i] === "]") { i++; return a; }
+        fail();
+      }
+    }
+    if (ch === "\"") return str();
+    if (text.startsWith("true", i)) { i += 4; return true; }
+    if (text.startsWith("false", i)) { i += 5; return false; }
+    if (text.startsWith("null", i)) { i += 4; return null; }
+    const m = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/.exec(text.slice(i));
+    if (!m) fail();
+    i += m![0].length;
+    return new JsonNumber(m![0]);
+  };
+  const str = (): string => {
+    const start = i;
+    i++;
+    while (i < text.length && text[i] !== "\"") { if (text[i] === "\\") i++; i++; }
+    if (text[i] !== "\"") fail();
+    i++;
+    return JSON.parse(text.slice(start, i)) as string;
+  };
+  const out = value();
+  ws();
+  if (i !== text.length) fail();
+  return out;
+}
+
+/** Exact decimal identity of a numeric literal: sign + significant digits + exponent. */
+function decimalKey(t: string): string | null {
+  const m = /^(-?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/.exec(t.trim());
+  if (!m || (m[2] === "" && (m[3] ?? "") === "")) return null;
+  const frac = m[3] ?? "";
+  let digits = (m[2] + frac).replace(/^0+/, "");
+  let exp = Number(m[4] ?? 0) - frac.length;
+  if (!digits) return "0";
+  while (digits.endsWith("0")) { digits = digits.slice(0, -1); exp += 1; }
+  return (m[1] === "-" ? "-" : "") + digits + "e" + exp;
+}
+
+/**
+ * Value-equality with numbers compared as exact decimals (never through a double): the
+ * canonical's number text, a served decimal string and a served JS number are equal only when
+ * they denote the same decimal value. A JS number is taken at its shortest round-trip text.
+ */
 function normForCompare(v: unknown): unknown {
   if (v === null || typeof v === "boolean") return v;
-  if (typeof v === "number") return ["n", v];
-  if (typeof v === "string") return NUMERIC_RE.test(v.trim()) ? ["n", Number(v)] : ["s", v];
+  if (v instanceof JsonNumber) return ["n", decimalKey(v.text)];
+  if (typeof v === "number") return Number.isFinite(v) ? ["n", decimalKey(String(v))] : ["x", String(v)];
+  if (typeof v === "bigint") return ["n", decimalKey(v.toString())];
+  if (typeof v === "string") return NUMERIC_RE.test(v.trim()) ? ["n", decimalKey(v)] : ["s", v];
   if (Array.isArray(v)) return v.map(normForCompare);
   if (typeof v === "object") {
     const o: Record<string, unknown> = {};
@@ -424,7 +558,7 @@ export function fieldsMatchCanonical(event: Partial<AuditEvent>): boolean {
   if (typeof event.canonical !== "string") return false;
   let c: any;
   try {
-    c = JSON.parse(event.canonical);
+    c = parseLossless(event.canonical);
   } catch {
     return false;
   }

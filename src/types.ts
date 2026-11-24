@@ -234,13 +234,23 @@ export interface ApplicationResult {
   ok: true;
   application_code: string;
   track: string;
-  status: "auto_approved" | "pending_review";
+  /** "approved" is what POST /v1/apply returns today (self-serve intake has no review queue). */
+  status: "approved" | "auto_approved" | "pending_review";
   auto_provisioned: boolean;
-  /** Present only when auto_provisioned=true — SAVE IMMEDIATELY. */
+  /** Present only when auto_provisioned=true — returned ONCE, save it immediately. */
   api_key?: string;
   key_prefix?: string;
+  builder_id?: string;
+  app_id?: string;
+  api_key_id?: string;
+  client_id?: string;
   user_id?: string;
+  /** Tier of the issued key and the caps it enforces (USDT, decimal strings). */
+  tier?: string;
+  caps?: { max_order_usdt: string; daily_notional_usdt: string };
   next_step?: string;
+  portal_url?: string;
+  notice?: string;
 }
 
 /** Response body of GET /v1/apply/{code} — status lookup. */
@@ -248,7 +258,7 @@ export interface ApplicationStatus {
   ok: true;
   application_code: string;
   track: string;
-  status: "auto_approved" | "pending_review" | "approved" | "rejected";
+  status: "approved" | "auto_approved" | "pending_review" | "rejected";
   auto_provisioned: boolean;
   reviewed_at?: string | null;
   reviewer_note?: string | null;

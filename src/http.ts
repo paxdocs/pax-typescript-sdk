@@ -350,10 +350,20 @@ export class HttpClient {
       };
     }
 
-    const isOkEnvelope =
-      payload && typeof payload === "object" && (payload as Record<string, unknown>).ok !== false;
+    // Success needs a positive signal, not just the absence of ok:false. A 3xx (redirects are
+    // never followed, so its body is empty) and a 2xx carrying only an `error` member are
+    // failures: treating them as success let an order call "succeed" with no order.
+    const p = (payload && typeof payload === "object" ? payload : null) as Record<string, unknown> | null;
+    const errorOnly = !!p && p.error != null && p.ok !== true && p.data === undefined;
+    const isOkEnvelope = !!p && p.ok !== false && !errorOnly;
 
-    if (response.status >= 400 || !isOkEnvelope) {
+    if (response.status >= 300 && response.status < 400) {
+      throw buildError(response.status, {
+        ok: false,
+        error: { code: "UNEXPECTED_REDIRECT", message: `HTTP ${response.status} redirect refused` },
+      } as PaxErrorPayload, null);
+    }
+    if (response.status >= 400 || response.status < 200 || !isOkEnvelope) {
       const retryAfterHeader = response.headers.get("Retry-After");
       const retryAfter = retryAfterHeader !== null ? Number(retryAfterHeader) || null : null;
       throw buildError(response.status, payload as PaxErrorPayload, retryAfter);

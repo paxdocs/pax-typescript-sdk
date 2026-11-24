@@ -120,6 +120,27 @@ export function requireSecureWsUrl(url: string): string {
   throw new Error(`WebSocket url must use wss:// (ws:// is accepted only for localhost); got ${u.protocol}//${u.hostname}`);
 }
 
+/**
+ * The token-mint call sends the full API key as a bearer, so its base URL gets the same rule
+ * as every REST call: https:// only (http:// for a loopback host in local development).
+ */
+export function requireSecureApiBase(url: string): string {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    throw new Error(`Invalid apiBaseUrl: ${url}`);
+  }
+  if (u.username || u.password) throw new Error("apiBaseUrl must not contain credentials");
+  const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  const loopback = host === "localhost" || host === "127.0.0.1" || host === "::1" || host.endsWith(".localhost");
+  if (u.protocol === "https:" || (u.protocol === "http:" && loopback)) return url.replace(/\/+$/, "");
+  throw new Error(`apiBaseUrl must use https:// (http:// is accepted only for localhost); got ${u.protocol}//${u.hostname}`);
+}
+
+/** Server frames that mean the session is not (or no longer) signed in. */
+const AUTH_FAILURE_TYPES = new Set(["auth_denied", "force_logout"]);
+
 export class PaxWSClient {
   readonly url: string;
   private readonly apiKey?: string;
@@ -149,7 +170,7 @@ export class PaxWSClient {
   constructor(opts: PaxWSClientOptions = {}) {
     this.apiKey = opts.apiKey;
     this.bearerToken = opts.bearerToken;
-    this.apiBaseUrl = (opts.apiBaseUrl ?? "https://api.predictasiax.com").replace(/\/+$/, "");
+    this.apiBaseUrl = requireSecureApiBase(opts.apiBaseUrl ?? "https://api.predictasiax.com");
     this.tokenProvider = opts.tokenProvider ?? (opts.apiKey ? () => this._mintWithApiKey() : undefined);
     this.locale = opts.locale;
     const env = (opts.env ?? "production").toLowerCase();
@@ -287,6 +308,8 @@ export class PaxWSClient {
       method: "POST",
       headers: { "Authorization": `Bearer ${this.apiKey}`, "Content-Type": "application/json" },
       body: "{}",
+      redirect: "manual",
+      cache: "no-store",
     });
     const body = (await res.json().catch(() => ({}))) as { data?: { token?: string }; error?: { code?: string } };
     const tok = body?.data?.token;
@@ -358,6 +381,18 @@ export class PaxWSClient {
         }
         for (const cb of this.catchAll) {
           try { cb(evt); } catch { /* swallow */ }
+        }
+        // A refused or revoked sign-in used to be just another frame: private channels went
+        // silently quiet while the client looked healthy. Surface it on onError as well.
+        if (typeof evt.type === "string" && AUTH_FAILURE_TYPES.has(evt.type)) {
+          const code = typeof (evt as any).code === "string" ? (evt as any).code : evt.type;
+          const err = Object.assign(new Error(`WebSocket sign-in ${evt.type === "force_logout" ? "revoked" : "refused"}: ${code}`), {
+            code: evt.type === "force_logout" ? "WS_FORCE_LOGOUT" : "WS_AUTH_DENIED",
+            event: evt,
+          });
+          for (const h of this.errorHandlers) {
+            try { h(err); } catch { /* swallow */ }
+          }
         }
         if (typeof evt.type === "string") {
           const list = this.handlers.get(evt.type);

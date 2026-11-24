@@ -117,7 +117,8 @@ Every platform event is hash-chained and batched into SHA-256 Merkle trees. Veri
 
 ```ts
 const r = await pub.audit.verify(1866215);
-// r.ok, r.checks = { event_hash, same_event, seq_in_batch, server_length_agrees, merkle }
+// r.ok, r.checks = { event_hash, fields_match_canonical, same_event, seq_in_batch, server_length_agrees, merkle }
+// r.rootSource = "proof" | "provided"; r.independent is true only when you passed the anchored root
 
 // Low level
 import { AuditResource, expectedProofLength } from "@predictasiax/api";
@@ -128,6 +129,16 @@ AuditResource.verifyEventHash(await pub.audit.getEvent(1866215));  // sha256(pre
 ```
 
 `verifyProof` requires the expected proof length: any other number of siblings is rejected, so an interior node cannot pass as a leaf. A root read from the same API proves internal consistency; for an independent check pass the anchored root (`pub.audit.getAnchor(batchNum)`) as `root`.
+
+Chain continuity over a range (catches a deleted, reordered or substituted event that a single-event check cannot see):
+
+```ts
+const events = await Promise.all([100, 101, 102].map((seq) => pub.audit.getEvent(seq)));
+const c = AuditResource.verifyChain(events);
+// c.ok, c.breaks = [{ seq, problem: "seq_gap" | "prev_hash_mismatch" | "event_hash_invalid" | "duplicate_seq" }]
+```
+
+Payload numbers are compared against `canonical` as exact decimals, so two amounts that differ only past double precision do not match.
 
 ---
 
@@ -287,6 +298,8 @@ Features:
 - Subscriptions are remembered locally and resent on every reconnect
 - AUTH + LOCALE re-issued on reconnect before subscriptions
 - JSON heartbeat (`{"type":"ping"}`) every 25 s
+- A refused (`auth_denied`) or revoked (`force_logout`) sign-in reaches `onError` with code `WS_AUTH_DENIED` / `WS_FORCE_LOGOUT`
+- `apiBaseUrl` must be `https://` (cleartext only for a loopback host) and may not carry credentials
 - Isomorphic — native `WebSocket` in browsers / Deno / Bun / Edge, `ws` package in Node
 
 ---
