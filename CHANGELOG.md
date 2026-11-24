@@ -1,5 +1,13 @@
 # @predictasiax/api Changelog
 
+## v3.3.0 — 2026-11-24
+
+### Deprecated
+- `attachRef()` and `clearRef()`. PAX now records a user's acquisition builder only when the user creates their predictasiax.com account from a builder link (the widget's trade link, or a predictasiax.com URL carrying `?ref_app=<builder id>`). The `X-Builder-Ref` header `attachRef()` produced no longer records anything, so `attachRef()` now returns empty `headers` (the header is no longer sent) and logs one deprecation warning per process. It still reads and stores a ref, so existing code keeps working. Both are removed in 4.0.
+
+### Fixed
+- `VERSION` (and the `User-Agent` it sets) still said `3.1.0` in 3.2.0. It now matches the package version, and a test keeps the two in step.
+
 ## v3.2.0 — 2026-11-24
 
 ### Added

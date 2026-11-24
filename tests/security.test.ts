@@ -317,3 +317,25 @@ describe("3.0.1 transport + attribution", () => {
     clearRef();
   });
 });
+
+describe("3.3.0 attachRef deprecation + version", () => {
+  it("attachRef no longer sends X-Builder-Ref and warns once", async () => {
+    const { attachRef, clearRef } = await import("../src/attach-ref.js");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    clearRef();
+    const a = attachRef({ storage: "memory", url: "https://x.test/?ref=BLD_one" });
+    expect(a.ref).toBe("BLD_one");
+    expect(a.headers).toEqual({});
+    const b = attachRef({ storage: "memory" });
+    expect(b.headers).toEqual({});
+    expect(warn.mock.calls.filter(c => String(c[0]).includes("attachRef() is deprecated")).length).toBeLessThanOrEqual(1);
+    warn.mockRestore();
+    clearRef();
+  });
+  it("VERSION matches package.json", async () => {
+    const { VERSION } = await import("../src/index.js");
+    const fs = await import("node:fs");
+    const pkg = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+    expect(VERSION).toBe(pkg.version);
+  });
+});

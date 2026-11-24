@@ -1,27 +1,16 @@
 /**
- * attach-ref.ts — Wave-2b (2026-09-08)
+ * attach-ref.ts — DEPRECATED since 3.3.0 (2026-11-24)
  *
- * Reads a builder referral code from the current URL's `?ref=` (or configured)
- * query parameter, persists it in cookie / localStorage / memory, and returns
- * a `defaultHeaders` object with `X-Builder-Ref` set. The returned headers
- * are meant to be spread into `PaxClient` construction via `defaultHeaders`
- * OR into a per-request `RequestOptions.headers`.
+ * PAX records a user's acquisition builder only when the user creates their predictasiax.com
+ * account from a builder link (the widget's trade link, or any predictasiax.com URL carrying
+ * `?ref_app=bld_...`; first link within 30 days, set once). The `X-Builder-Ref` order header
+ * this helper used to send no longer records anything: an API order is placed by the key
+ * holder's own account, so the header could only attribute that account to itself.
  *
- * Backend behavior: `POST /v1/orders` reads the `X-Builder-Ref` header and,
- * IF the acting user has no existing acquisition attribution, sets it once
- * (sticky, never overwrites — same semantics as signup `?ref=`). Response
- * echoes `attribution.ref_applied` for confirmation.
- *
- * @example
- *   import { PaxClient, attachRef } from "@predictasiax/api";
- *
- *   const { headers, ref } = attachRef({ storage: "localStorage" });
- *   const pax = new PaxClient({ apiKey: "sk_live_...", defaultHeaders: headers });
- *   // From now on every request carries X-Builder-Ref: <ref>.
- *
- * @example
- *   // Manual override — server-side or when URL parsing not available:
- *   const { headers } = attachRef({ ref: "BLD_kol_alpha" });
+ * `attachRef()` still reads and stores a ref so existing code keeps working, but returns
+ * empty `headers` and logs one deprecation warning per process. It will be removed in 4.0.
+ * To earn acquisition fee share, send visitors to predictasiax.com with `?ref_app=<your
+ * builder id>` (see docs.predictasiax.com/builders).
  */
 
 export interface AttachRefOptions {
@@ -45,9 +34,8 @@ export interface AttachRefResult {
   /** The resolved ref value or null if none found. */
   ref: string | null;
   /**
-   * Default headers ready to spread into PaxClient constructor
-   * (`defaultHeaders`) or per-request `RequestOptions.headers`.
-   * Empty object when ref is null.
+   * Always an empty object since 3.3.0 (the `X-Builder-Ref` header no longer records
+   * acquisition). Kept so existing `defaultHeaders: headers` code keeps compiling.
    */
   headers: Record<string, string>;
   /** Whether the ref was persisted this call. */
@@ -58,8 +46,26 @@ export interface AttachRefResult {
 
 const DEFAULT_STORAGE_KEY = "pax_builder_ref";
 const DEFAULT_COOKIE_MAX_AGE = 90 * 24 * 3600;
-const HEADER_NAME = "X-Builder-Ref";
 let _memoryStore: string | null = null;
+let _warned = false;
+
+function _warnDeprecated(): void {
+  if (_warned) return;
+  _warned = true;
+  try {
+    // eslint-disable-next-line no-console
+    console.warn(
+      "[@predictasiax/api] attachRef() is deprecated: the X-Builder-Ref header no longer records " +
+      "acquisition, so no header is sent. Acquisition is set when a user signs up on predictasiax.com " +
+      "from a ?ref_app=<builder id> link. attachRef() will be removed in 4.0.",
+    );
+  } catch { /* no console */ }
+}
+
+function _result(ref: string | null, persisted: boolean, source: string): AttachRefResult {
+  if (ref) _warnDeprecated();
+  return { ref, headers: {}, persisted, source };
+}
 
 function _isBrowser(): boolean {
   return typeof window !== "undefined" && typeof document !== "undefined";
@@ -128,7 +134,11 @@ function _parseRefFromUrl(url: string | undefined, param: string): string | null
 }
 
 /**
- * Detect + persist a builder ref, then return headers ready for PaxClient.
+ * @deprecated since 3.3.0 — the `X-Builder-Ref` header no longer records acquisition and is
+ * no longer sent (`headers` is always empty). Acquisition is set when a user signs up on
+ * predictasiax.com from a `?ref_app=<builder id>` link. Removed in 4.0.
+ *
+ * Detect + persist a builder ref.
  *
  * Precedence: explicit `ref` opt → stored ref (cookie → localStorage →
  * in-memory) → URL `?ref=` → none.
@@ -148,26 +158,26 @@ export function attachRef(opts: AttachRefOptions = {}): AttachRefResult {
     const s = _sanitize(opts.ref);
     if (s) {
       _persist(s, key, storage, opts);
-      return { ref: s, headers: { [HEADER_NAME]: s }, persisted: true, source: "explicit" };
+      return _result(s, true, "explicit");
     }
   }
 
   // 2. Already stored (first write wins)
   const ck = _sanitize(_readCookie(key));
-  if (ck) return { ref: ck, headers: { [HEADER_NAME]: ck }, persisted: false, source: "cookie" };
+  if (ck) return _result(ck, false, "cookie");
   const ls = _sanitize(_readLocalStorage(key));
-  if (ls) return { ref: ls, headers: { [HEADER_NAME]: ls }, persisted: false, source: "localStorage" };
+  if (ls) return _result(ls, false, "localStorage");
   const mem = _sanitize(_memoryStore);
-  if (mem) return { ref: mem, headers: { [HEADER_NAME]: mem }, persisted: false, source: "memory" };
+  if (mem) return _result(mem, false, "memory");
 
   // 3. URL — persisted only because nothing was stored
   const urlRef = _parseRefFromUrl(opts.url, param);
   if (urlRef) {
     _persist(urlRef, key, storage, opts);
-    return { ref: urlRef, headers: { [HEADER_NAME]: urlRef }, persisted: true, source: "url" };
+    return _result(urlRef, true, "url");
   }
 
-  return { ref: null, headers: {}, persisted: false, source: "none" };
+  return _result(null, false, "none");
 }
 
 function _persist(value: string, key: string, storage: NonNullable<AttachRefOptions["storage"]>, opts: AttachRefOptions): void {
@@ -185,6 +195,8 @@ function _persist(value: string, key: string, storage: NonNullable<AttachRefOpti
 }
 
 /**
+ * @deprecated since 3.3.0, with `attachRef()`. Removed in 4.0.
+ *
  * Explicit clear — removes the ref from all storages this SDK owns.
  * Useful on logout or user-initiated attribution reset.
  */
