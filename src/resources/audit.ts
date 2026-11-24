@@ -327,11 +327,16 @@ export class AuditResource extends Resource {
     if (!isHex32(event.prev_event_hash) || !isHex32(event.event_hash) || typeof event.canonical !== "string") {
       return false;
     }
+    // canonical must have exactly one reading (parseLossless refuses repeated keys) and
+    // commit to the same seq, as a number of the same value.
+    let c: unknown;
     try {
-      if (Number(JSON.parse(event.canonical).seq) !== Number(event.seq)) return false;
+      c = parseLossless(event.canonical);
     } catch {
       return false;
     }
+    if (!c || typeof c !== "object" || Array.isArray(c)) return false;
+    if (!valueEqual((c as Record<string, unknown>).seq, event.seq, false)) return false;
     const sha256 = resolveSyncSha256();
     const bytes = new TextEncoder().encode(event.prev_event_hash.toLowerCase() + event.canonical);
     return bytesToHex(sha256(bytes)) === event.event_hash.toLowerCase();
@@ -457,7 +462,9 @@ export class AuditResource extends Resource {
 }
 
 const BOUND_FIELDS = ["seq", "event_type", "payload", "event_id", "emitter", "schema_version", "idempotency_key"] as const;
-const NUMERIC_RE = /^-?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
+// A served decimal string that may stand for a JSON number in `canonical`: plain decimal
+// notation only (no exponent, no leading "+" or ".", no surrounding space).
+const PLAIN_DECIMAL_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/;
 
 /** A JSON number kept as its source text (see parseLossless). */
 class JsonNumber {
@@ -467,7 +474,9 @@ class JsonNumber {
 /**
  * JSON.parse that keeps every number as its exact source text. `JSON.parse` turns numbers
  * into doubles, which silently drops digits past ~16 significant figures — two different
- * amounts can then compare equal. Throws on malformed input.
+ * amounts can then compare equal. Throws on malformed input, and on an object that repeats a
+ * key: JSON parsers disagree on which copy wins, so such a `canonical` would not have exactly
+ * one reading.
  */
 export function parseLossless(text: string): unknown {
   let i = 0;
@@ -482,7 +491,9 @@ export function parseLossless(text: string): unknown {
       for (;;) {
         ws(); if (text[i] !== "\"") fail();
         const k = str(); ws(); if (text[i] !== ":") fail(); i++;
-        o[k] = value(); ws();
+        if (Object.prototype.hasOwnProperty.call(o, k)) throw new SyntaxError("duplicate key in canonical: " + JSON.stringify(k));
+        // defineProperty, so a "__proto__" key is stored as data and never sets the prototype
+        Object.defineProperty(o, k, { value: value(), enumerable: true, writable: true, configurable: true }); ws();
         if (text[i] === ",") { i++; continue; }
         if (text[i] === "}") { i++; return o; }
         fail();
@@ -533,27 +544,54 @@ function decimalKey(t: string): string | null {
   return (m[1] === "-" ? "-" : "") + digits + "e" + exp;
 }
 
-/**
- * Value-equality with numbers compared as exact decimals (never through a double): the
- * canonical's number text, a served decimal string and a served JS number are equal only when
- * they denote the same decimal value. A JS number is taken at its shortest round-trip text.
- */
-function normForCompare(v: unknown): unknown {
-  if (v === null || typeof v === "boolean") return v;
-  if (v instanceof JsonNumber) return ["n", decimalKey(v.text)];
-  if (typeof v === "number") return Number.isFinite(v) ? ["n", decimalKey(String(v))] : ["x", String(v)];
-  if (typeof v === "bigint") return ["n", decimalKey(v.toString())];
-  if (typeof v === "string") return NUMERIC_RE.test(v.trim()) ? ["n", decimalKey(v)] : ["s", v];
-  if (Array.isArray(v)) return v.map(normForCompare);
-  if (typeof v === "object") {
-    const o: Record<string, unknown> = {};
-    for (const k of Object.keys(v as object).sort()) o[k] = normForCompare((v as any)[k]);
-    return o;
-  }
-  return v;
+function isJsNumber(v: unknown): boolean {
+  return (typeof v === "number" && Number.isFinite(v)) || typeof v === "bigint";
 }
 
-/** True when every bound top-level field equals its value inside the hashed `canonical`. */
+function numKey(v: unknown): string | null {
+  if (v instanceof JsonNumber) return decimalKey(v.text);
+  if (typeof v === "number") return Number.isFinite(v) ? decimalKey(String(v)) : null;
+  if (typeof v === "bigint") return decimalKey(v.toString());
+  return null;
+}
+
+/**
+ * `c` (parsed from canonical) and `v` (as served) are the same JSON value. Types must match:
+ * a string equals only the identical string, a number only a number of the same exact decimal
+ * value (never through a double; a JS number is taken at its shortest round-trip text),
+ * true/false/null only themselves, objects and arrays member by member. With
+ * `losslessNumbers` (inside `payload` only) a canonical number may also be served as its plain
+ * decimal string, because the API returns numbers a double cannot hold exactly that way. A
+ * canonical string served as a number never matches.
+ */
+function valueEqual(c: unknown, v: unknown, losslessNumbers: boolean): boolean {
+  if (c === null || typeof c === "boolean") return v === c;
+  if (c instanceof JsonNumber) {
+    const ck = decimalKey(c.text);
+    if (ck === null) return false;
+    if (isJsNumber(v)) return numKey(v) === ck;
+    if (losslessNumbers && typeof v === "string" && PLAIN_DECIMAL_RE.test(v)) return decimalKey(v) === ck;
+    return false;
+  }
+  if (typeof c === "string") return typeof v === "string" && v === c;
+  if (Array.isArray(c)) {
+    return Array.isArray(v) && v.length === c.length && c.every((x, i) => valueEqual(x, v[i], losslessNumbers));
+  }
+  if (typeof c === "object") {
+    if (!v || typeof v !== "object" || Array.isArray(v)) return false;
+    const ck = Object.keys(c as object).sort();
+    const vk = Object.keys(v as object).sort();
+    if (ck.length !== vk.length || ck.some((k, i) => k !== vk[i])) return false;
+    return ck.every((k) => valueEqual((c as any)[k], (v as any)[k], losslessNumbers));
+  }
+  return false;
+}
+
+/**
+ * True when every bound top-level field equals its value inside the hashed `canonical`.
+ * `canonical` must have exactly one reading (no repeated keys). Top-level fields must match in
+ * type and value; inside `payload` a canonical number may be served as its plain decimal string.
+ */
 export function fieldsMatchCanonical(event: Partial<AuditEvent>): boolean {
   if (typeof event.canonical !== "string") return false;
   let c: any;
@@ -566,7 +604,7 @@ export function fieldsMatchCanonical(event: Partial<AuditEvent>): boolean {
   for (const f of BOUND_FIELDS) {
     if (!(f in event)) continue;
     if (!(f in c)) return false;
-    if (JSON.stringify(normForCompare(c[f])) !== JSON.stringify(normForCompare((event as any)[f]))) return false;
+    if (!valueEqual(c[f], (event as any)[f], f === "payload")) return false;
   }
   return true;
 }

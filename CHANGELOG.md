@@ -1,5 +1,12 @@
 # @predictasiax/api Changelog
 
+## v3.3.1 — 2026-11-24
+
+### Security
+- `AuditResource.verifyEventHash`, `verifyEvent`, `verifyChain` and `fieldsMatchCanonical` refuse a `canonical` that repeats a key in any object. JSON parsers disagree on which copy of a repeated key wins, so the same hashed bytes could be read two ways; `canonical` must now have exactly one reading. `parseLossless` throws on a repeated key and stores a `__proto__` key as plain data.
+- `fieldsMatchCanonical` compares by type as well as value. A served string matches only the identical string in `canonical`, a number only a number of the same exact decimal value, and `true`/`false`/`null` only themselves. Before, any numeric-looking string compared equal to a number (`"1234"`, `1234` and `"1.234e3"` were one value), including in identity fields such as `event_id`. The one allowance left is inside `payload`, where a number in `canonical` may be served as its plain decimal string (no exponent), because the API returns numbers a double cannot hold exactly that way.
+- `verifyEventHash` requires `seq` to be the same number in the event and in `canonical` (a string `seq` no longer passes).
+
 ## v3.3.0 — 2026-11-24
 
 ### Deprecated
