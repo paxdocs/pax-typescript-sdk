@@ -117,8 +117,10 @@ Every platform event is hash-chained and batched into SHA-256 Merkle trees. Veri
 
 ```ts
 const r = await pub.audit.verify(1866215);
-// r.ok, r.checks = { event_hash, fields_match_canonical, same_event, seq_in_batch, server_length_agrees, merkle }
+// r.ok, r.checks = { event_hash, fields_match_canonical, same_event, seq_in_batch, position_in_batch, server_length_agrees, merkle }
 // r.rootSource = "proof" | "provided"; r.independent is true only when you passed the anchored root
+// r.unauthenticatedFields: served fields nothing verifiable commits to (batch_id, hash_recipe);
+// identify a batch by batch_num / first_seq / last_seq
 
 // Low level
 import { AuditResource, expectedProofLength } from "@predictasiax/api";

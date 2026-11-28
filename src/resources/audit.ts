@@ -126,7 +126,16 @@ export interface AuditVerification {
    */
   rootSource?: "provided" | "proof";
   independent?: boolean;
+  /**
+   * Served fields nothing verifiable commits to (not `canonical`, the Merkle root or the
+   * anchored batch): `batch_id`, the server's internal label for a batch, and `hash_recipe`,
+   * descriptive text. `ok` says nothing about them; identify a batch by `batch_num` /
+   * `first_seq` / `last_seq` instead of `batch_id`.
+   */
+  unauthenticatedFields?: string[];
 }
+
+const UNAUTHENTICATED_FIELDS = ["batch_id", "hash_recipe"] as const;
 
 /** Result of AuditResource.verifyChain over consecutive events. */
 export interface AuditChainVerification {
@@ -362,6 +371,8 @@ export class AuditResource extends Resource {
     // length is derived from them, so the API cannot pick a batch size that fits its proof.
     const anchored = root && typeof root === "object" ? root : null;
     const rootHex = anchored ? anchored.merkle_root : (root as string | undefined);
+    const ev = event as unknown as Record<string, unknown>;
+    const unauthenticatedFields = UNAUTHENTICATED_FIELDS.filter((f) => ev[f] !== undefined && ev[f] !== null);
     checks.event_hash = AuditResource.verifyEventHash(event);
     // The hash proves only `canonical`; every bound field a caller reads must be served and must
     // be the value it commits to.
@@ -372,7 +383,7 @@ export class AuditResource extends Resource {
     const first = bounds?.first_seq as unknown;
     const last = bounds?.last_seq as unknown;
     if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last) || (first as number) < 1 || (last as number) < (first as number)) {
-      return { ok: false, checks, reason: (anchored ? "anchored batch" : "proof.batch") + " has no valid first_seq/last_seq", rootSource, independent: rootSource === "provided" };
+      return { ok: false, checks, reason: (anchored ? "anchored batch" : "proof.batch") + " has no valid first_seq/last_seq", rootSource, independent: rootSource === "provided", unauthenticatedFields };
     }
     if (anchored && proof.batch) {
       checks.batch_matches_anchor =
@@ -381,6 +392,16 @@ export class AuditResource extends Resource {
     const leafCount = (last as number) - (first as number) + 1;
     const expLen = expectedProofLength(leafCount);
     checks.seq_in_batch = Number.isSafeInteger(event.seq) && event.seq >= (first as number) && event.seq <= (last as number);
+    // batch_seq is the event's 0-based position in its batch (the sealer stores the ordinal of seq
+    // in the sealed range), so seq and the batch bounds fix it; a served batch_seq or proof
+    // leaf_index that disagrees places the event somewhere else in the batch.
+    const pos = Number.isSafeInteger(event.seq) ? event.seq - (first as number) : null;
+    const bseq = ev.batch_seq as unknown;
+    const leaf = (proof as unknown as Record<string, unknown>).leaf_index as unknown;
+    checks.position_in_batch =
+      pos !== null &&
+      (bseq === undefined || bseq === null || (Number.isSafeInteger(bseq) && bseq === pos)) &&
+      (leaf === undefined || leaf === null || (Number.isSafeInteger(leaf) && leaf === pos));
     checks.server_length_agrees =
       proof.expected_proof_length === undefined || Number(proof.expected_proof_length) === expLen;
     checks.merkle = AuditResource.verifyProof(
@@ -395,6 +416,7 @@ export class AuditResource extends Resource {
         expectedProofLength: expLen,
         rootSource,
         independent: rootSource === "provided",
+        unauthenticatedFields,
         reason:
           "canonical withheld for this event (account identifiers redacted); only Merkle inclusion was checked. " +
           "Fetch it with the key of the account it names to verify content.",
@@ -408,6 +430,7 @@ export class AuditResource extends Resource {
       reason: failed.length ? `failed: ${failed.join(", ")}` : null,
       rootSource,
       independent: rootSource === "provided",
+      unauthenticatedFields,
     };
   }
 

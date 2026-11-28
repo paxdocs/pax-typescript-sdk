@@ -1,6 +1,6 @@
 {
   "name": "@predictasiax/api",
-  "version": "3.3.2",
+  "version": "3.3.3",
   "description": "Official TypeScript SDK for the PredictAsiaX Trader Track API — Asia-native prediction market exchange. REST + WebSocket + HMAC 5-header signing + deterministic market IDs + envelope response + public Merkle audit-proof helper.",
   "keywords": [
     "predictasiax",

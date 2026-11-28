@@ -1,5 +1,11 @@
 # @predictasiax/api Changelog
 
+## v3.3.3 — 2026-11-28
+
+### Security
+- `verifyEvent` (and `verify`) check `batch_seq` (and the proof's `leaf_index`) against the event's position in the batch, `seq - first_seq`, as `checks.position_in_batch`. Before, a served `batch_seq` was never compared to anything.
+- `AuditVerification.unauthenticatedFields` lists the served fields nothing verifiable commits to: `batch_id` and `hash_recipe`. `batch_id` is the server's internal label for a batch and appears in neither `canonical`, the Merkle root nor the anchored batch, so `ok` says nothing about it; identify a batch by `batch_num` / `first_seq` / `last_seq`.
+
 ## v3.3.2 — 2026-11-28
 
 ### Security
