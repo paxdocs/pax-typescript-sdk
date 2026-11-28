@@ -1,5 +1,15 @@
 # @predictasiax/api Changelog
 
+## v3.3.2 — 2026-11-28
+
+### Security
+- `baseUrl` (and the WebSocket `apiBaseUrl`) refuse a query or fragment, and `baseUrl` and the WebSocket `url` refuse embedded credentials. Request paths are appended to `baseUrl` as text, so `https://host/?x=` or `https://host/#` swallowed every path and sent each request to the host's root.
+- `http://` is accepted for an IPv6 loopback literal (`http://[::1]:8080`); `URL.hostname` keeps the brackets, so it was refused.
+- `AuditResource.getEvent`, `getProof`, `getBatch` and `getAnchor` take only an integer (`seq` from 1, `batchNum` from 0) and throw a `TypeError` otherwise. A string such as `"1/../../v1/keys/self"` was placed into the path, so the request (with your key) reached another endpoint.
+- `verifyEvent` (and `verify`) accept the anchored batch `{ merkle_root, first_seq, last_seq }` in place of a bare root. Its bounds then set the seq range and the proof length, and `checks.batch_matches_anchor` fails if the API reports other bounds. With a bare root the bounds still come from the proof response. Bounds must be safe integers with `first_seq >= 1`.
+- `fieldsMatchCanonical` binds `created_at_ms` to `canonical.created_at` (milliseconds, sub-millisecond digits truncated). New option `{ requireAll: true }` fails when a bound field `canonical` carries is not served; `verifyEvent` uses it.
+- `verifyChain` checks the fields passed with each event against its `canonical` and reports `fields_mismatch`.
+
 ## v3.3.1 — 2026-11-24
 
 ### Security

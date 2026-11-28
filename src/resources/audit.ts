@@ -105,6 +105,13 @@ export interface MerkleProof {
   verify_snippet?: string;
 }
 
+/** The anchored batch a proof is checked against (e.g. from the anchored object or your own record). */
+export interface AnchoredBatch {
+  merkle_root: string;
+  first_seq: number;
+  last_seq: number;
+}
+
 export interface AuditVerification {
   ok: boolean;
   checks: Record<string, boolean>;
@@ -128,8 +135,8 @@ export interface AuditChainVerification {
   count: number;
   firstSeq: number | null;
   lastSeq: number | null;
-  /** Every problem found: a seq gap, a prev_event_hash that is not the previous event_hash, or an event whose own hash fails. */
-  breaks: Array<{ seq: number; problem: "seq_gap" | "prev_hash_mismatch" | "event_hash_invalid" | "duplicate_seq" }>;
+  /** Every problem found: a seq gap, a prev_event_hash that is not the previous event_hash, an event whose own hash fails, or a served field that differs from canonical. */
+  breaks: Array<{ seq: number; problem: "seq_gap" | "prev_hash_mismatch" | "event_hash_invalid" | "duplicate_seq" | "fields_mismatch" }>;
 }
 
 // ── Internal byte helpers (shared by verifyProof + verifyProofAsync) ─────────
@@ -283,24 +290,28 @@ export class AuditResource extends Resource {
   }
 
   getBatch(batchNum: number, opts?: RequestOptions): APIPromise<AuditBatch> {
+    assertIndex(batchNum, "batchNum", 0);
     return this._apiPromise<AuditBatch>(() =>
       this._http.request<Envelope<AuditBatch>>("GET", `/v1/audit/batches/${batchNum}`, undefined, undefined, opts),
     );
   }
 
   getEvent(seq: number, opts?: RequestOptions): APIPromise<AuditEvent> {
+    assertIndex(seq, "seq", 1);
     return this._apiPromise<AuditEvent>(() =>
       this._http.request<Envelope<AuditEvent>>("GET", `/v1/audit/events/${seq}`, undefined, undefined, opts),
     );
   }
 
   getProof(seq: number, opts?: RequestOptions): APIPromise<MerkleProof> {
+    assertIndex(seq, "seq", 1);
     return this._apiPromise<MerkleProof>(() =>
       this._http.request<Envelope<MerkleProof>>("GET", `/v1/audit/proof/${seq}`, undefined, undefined, opts),
     );
   }
 
   getAnchor(batchNum: number, opts?: RequestOptions): APIPromise<AuditAnchor> {
+    assertIndex(batchNum, "batchNum", 0);
     return this._apiPromise<AuditAnchor>(() =>
       this._http.request<Envelope<AuditAnchor>>("GET", `/v1/audit/anchor/${batchNum}`, undefined, undefined, opts),
     );
@@ -311,8 +322,9 @@ export class AuditResource extends Resource {
    * same event, seq in batch, proof length, Merkle root). Pass `root` (e.g.
    * the anchored root) for a check independent of this API's batch record.
    */
-  async verify(seq: number, options: { root?: string } & RequestOptions = {}): Promise<AuditVerification> {
+  async verify(seq: number, options: { root?: string | AnchoredBatch } & RequestOptions = {}): Promise<AuditVerification> {
     const { root, ...opts } = options;
+    assertIndex(seq, "seq", 1);
     const [event, proof] = await Promise.all([this.getEvent(seq, opts), this.getProof(seq, opts)]);
     return AuditResource.verifyEvent(event, proof, root);
   }
@@ -343,26 +355,36 @@ export class AuditResource extends Resource {
   }
 
   /** Run all checks for one event given getEvent() + getProof() data. */
-  static verifyEvent(event: AuditEvent, proof: MerkleProof, root?: string): AuditVerification {
+  static verifyEvent(event: AuditEvent, proof: MerkleProof, root?: string | AnchoredBatch): AuditVerification {
     const checks: Record<string, boolean> = {};
     const rootSource: "provided" | "proof" = root ? "provided" : "proof";
+    // An anchored batch ({merkle_root, first_seq, last_seq}) fixes the bounds too: the proof
+    // length is derived from them, so the API cannot pick a batch size that fits its proof.
+    const anchored = root && typeof root === "object" ? root : null;
+    const rootHex = anchored ? anchored.merkle_root : (root as string | undefined);
     checks.event_hash = AuditResource.verifyEventHash(event);
-    // The hash proves only `canonical`; the fields a caller reads must be the ones it commits to.
-    checks.fields_match_canonical = fieldsMatchCanonical(event);
+    // The hash proves only `canonical`; every bound field a caller reads must be served and must
+    // be the value it commits to.
+    checks.fields_match_canonical = fieldsMatchCanonical(event, { requireAll: true });
     checks.same_event =
       proof.seq === event.seq && String(proof.event_hash).toLowerCase() === String(event.event_hash).toLowerCase();
-    const first = Number(proof.batch?.first_seq);
-    const last = Number(proof.batch?.last_seq);
-    if (!Number.isInteger(first) || !Number.isInteger(last) || last < first) {
-      return { ok: false, checks, reason: "proof.batch is missing first_seq/last_seq", rootSource, independent: rootSource === "provided" };
+    const bounds = anchored ?? proof.batch;
+    const first = bounds?.first_seq as unknown;
+    const last = bounds?.last_seq as unknown;
+    if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last) || (first as number) < 1 || (last as number) < (first as number)) {
+      return { ok: false, checks, reason: (anchored ? "anchored batch" : "proof.batch") + " has no valid first_seq/last_seq", rootSource, independent: rootSource === "provided" };
     }
-    const leafCount = last - first + 1;
+    if (anchored && proof.batch) {
+      checks.batch_matches_anchor =
+        Number(proof.batch.first_seq) === first && Number(proof.batch.last_seq) === last;
+    }
+    const leafCount = (last as number) - (first as number) + 1;
     const expLen = expectedProofLength(leafCount);
-    checks.seq_in_batch = event.seq >= first && event.seq <= last;
+    checks.seq_in_batch = Number.isSafeInteger(event.seq) && event.seq >= (first as number) && event.seq <= (last as number);
     checks.server_length_agrees =
       proof.expected_proof_length === undefined || Number(proof.expected_proof_length) === expLen;
     checks.merkle = AuditResource.verifyProof(
-      event.event_hash, root ?? proof.batch.merkle_root, proof.merkle_proof, expLen,
+      event.event_hash, rootHex ?? proof.batch?.merkle_root, proof.merkle_proof, expLen,
     );
     const failed = Object.entries(checks).filter(([, v]) => !v).map(([k]) => k);
     if ((event as any).canonical_withheld) {
@@ -396,12 +418,14 @@ export class AuditResource extends Resource {
    * cannot see a deleted or reordered predecessor — this can, over the range you pass.
    * Pass events from getEvent()/listEvents for a contiguous seq range (any order).
    */
-  static verifyChain(events: Array<Pick<AuditEvent, "seq" | "prev_event_hash" | "event_hash" | "canonical">>): AuditChainVerification {
+  static verifyChain(events: Array<Pick<AuditEvent, "seq" | "prev_event_hash" | "event_hash" | "canonical"> & Partial<AuditEvent>>): AuditChainVerification {
     const sorted = [...events].sort((a, b) => Number(a.seq) - Number(b.seq));
     const breaks: AuditChainVerification["breaks"] = [];
     for (let k = 0; k < sorted.length; k++) {
       const e = sorted[k]!;
       if (!AuditResource.verifyEventHash(e)) breaks.push({ seq: Number(e.seq), problem: "event_hash_invalid" });
+      // Every field passed alongside canonical must be the value canonical commits to.
+      else if (!fieldsMatchCanonical(e)) breaks.push({ seq: Number(e.seq), problem: "fields_mismatch" });
       if (k === 0) continue;
       const p = sorted[k - 1]!;
       if (Number(e.seq) === Number(p.seq)) { breaks.push({ seq: Number(e.seq), problem: "duplicate_seq" }); continue; }
@@ -592,7 +616,7 @@ function valueEqual(c: unknown, v: unknown, losslessNumbers: boolean): boolean {
  * `canonical` must have exactly one reading (no repeated keys). Top-level fields must match in
  * type and value; inside `payload` a canonical number may be served as its plain decimal string.
  */
-export function fieldsMatchCanonical(event: Partial<AuditEvent>): boolean {
+export function fieldsMatchCanonical(event: Partial<AuditEvent>, options: { requireAll?: boolean } = {}): boolean {
   if (typeof event.canonical !== "string") return false;
   let c: any;
   try {
@@ -602,9 +626,44 @@ export function fieldsMatchCanonical(event: Partial<AuditEvent>): boolean {
   }
   if (!c || typeof c !== "object" || Array.isArray(c)) return false;
   for (const f of BOUND_FIELDS) {
-    if (!(f in event)) continue;
+    if (!(f in event)) {
+      // requireAll (verifyEvent): a field canonical commits to must be served, or a reader
+      // falls back to a value nothing proves.
+      if (options.requireAll && f in c) return false;
+      continue;
+    }
     if (!(f in c)) return false;
     if (!valueEqual(c[f], (event as any)[f], f === "payload")) return false;
   }
+  // created_at_ms is served for canonical's created_at (an ISO timestamp), truncated to ms.
+  if ("created_at_ms" in event) {
+    if (!("created_at" in c) || typeof c.created_at !== "string") return false;
+    const ms = isoToMs(c.created_at);
+    if (ms === null || (event as any).created_at_ms !== ms) return false;
+  } else if (options.requireAll && "created_at" in c) {
+    return false;
+  }
   return true;
+}
+
+const ISO_RE = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:?\d{2})$/;
+/** Milliseconds since the epoch for an ISO-8601 timestamp, sub-millisecond digits truncated. */
+function isoToMs(text: string): number | null {
+  const m = ISO_RE.exec(text);
+  if (!m) return null;
+  const [, y, mo, d, h, mi, se, frac = "", zone] = m;
+  let ms = Date.UTC(+y!, +mo! - 1, +d!, +h!, +mi!, +se!) + Number((frac + "000").slice(0, 3));
+  if (zone !== "Z") {
+    const z = zone!.replace(":", "");
+    const off = (Number(z.slice(1, 3)) * 60 + Number(z.slice(3, 5))) * 60000;
+    ms -= z[0] === "+" ? off : -off;
+  }
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/** Path segments are interpolated into URLs: only a non-negative safe integer is accepted. */
+function assertIndex(n: unknown, name: string, min: number): asserts n is number {
+  if (!Number.isSafeInteger(n) || (n as number) < min) {
+    throw new TypeError(`${name} must be an integer >= ${min}`);
+  }
 }

@@ -113,6 +113,7 @@ export function requireSecureWsUrl(url: string): string {
   } catch {
     throw new Error(`Invalid WebSocket url: ${url}`);
   }
+  if (u.username || u.password) throw new Error("WebSocket url must not contain credentials");
   if (u.protocol === "wss:") return url;
   const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
   const loopback = host === "localhost" || host === "127.0.0.1" || host === "::1" || host.endsWith(".localhost");
@@ -132,6 +133,7 @@ export function requireSecureApiBase(url: string): string {
     throw new Error(`Invalid apiBaseUrl: ${url}`);
   }
   if (u.username || u.password) throw new Error("apiBaseUrl must not contain credentials");
+  if (u.search || u.hash || /[?#]/.test(url)) throw new Error("apiBaseUrl must not contain a query or fragment");
   const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
   const loopback = host === "localhost" || host === "127.0.0.1" || host === "::1" || host.endsWith(".localhost");
   if (u.protocol === "https:" || (u.protocol === "http:" && loopback)) return url.replace(/\/+$/, "");

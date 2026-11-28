@@ -22,7 +22,7 @@ import type { Env } from "./types.js";
 import { chainSignals, mergeHeaders, type RequestOptions } from "./request-options.js";
 import { runWithRetry } from "./retry.js";
 
-export const VERSION = "3.3.1";
+export const VERSION = "3.3.2";
 
 // One origin for every environment; sandbox is a tier on the key. Resource
 // methods add the `/v1/...` path, so the base URL is the origin only.
@@ -100,7 +100,9 @@ export interface RawResponse<T> {
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 function isLoopback(hostname: string): boolean {
-  return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1";
+  // URL.hostname keeps the brackets of an IPv6 literal ("[::1]").
+  const h = hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  return h === "localhost" || h === "127.0.0.1" || h === "::1" || h.endsWith(".localhost");
 }
 
 function validateBaseUrl(url: string, allowInsecureHttp: boolean): void {
@@ -110,6 +112,10 @@ function validateBaseUrl(url: string, allowInsecureHttp: boolean): void {
   } catch {
     throw new Error(`Invalid baseUrl: ${url}`);
   }
+  // Request paths are appended to baseUrl as a string: a query or fragment in it would swallow
+  // the path, and credentials in it would be sent to the host on every request.
+  if (parsed.username || parsed.password) throw new Error("baseUrl must not contain credentials");
+  if (parsed.search || parsed.hash || /[?#]/.test(url)) throw new Error("baseUrl must not contain a query or fragment");
   if (parsed.protocol === "https:") return;
   if (parsed.protocol === "http:") {
     if (isLoopback(parsed.hostname)) return;
