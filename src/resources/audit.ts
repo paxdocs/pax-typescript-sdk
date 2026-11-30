@@ -95,6 +95,7 @@ export interface MerkleProof {
     last_seq: number;
     anchored_at_ms?: number | null;
     anchor_target?: string | null;
+    anchor_ref?: string | null;
     anchor_public_url?: string | null;
   };
   merkle_proof: string[];
@@ -110,6 +111,8 @@ export interface AnchoredBatch {
   merkle_root: string;
   first_seq: number;
   last_seq: number;
+  /** When given, the proof's batch.batch_num must be this batch. */
+  batch_num?: number;
 }
 
 export interface AuditVerification {
@@ -122,7 +125,9 @@ export interface AuditVerification {
    * Where the Merkle root came from. "provided": the caller passed one (e.g. an anchored
    * root) — an independent check. "proof": none was passed, so the root is the one inside
    * the same API response; that proves the response is internally consistent, not that the
-   * API is honest. `independent` is true only for "provided".
+   * API is honest. A passed root must be a valid 64-hex root (bare, or an anchored batch's
+   * merkle_root); anything else fails the check and never falls back to the proof's root.
+   * `independent` is true only when the Merkle check ran against a valid passed root.
    */
   rootSource?: "provided" | "proof";
   independent?: boolean;
@@ -133,9 +138,23 @@ export interface AuditVerification {
    * `first_seq` / `last_seq` instead of `batch_id`.
    */
   unauthenticatedFields?: string[];
+  /**
+   * The same for the proof: served anchor bookkeeping and descriptive text that neither the
+   * Merkle root nor the batch bounds commit to (`verify_algo`, `verify_snippet`,
+   * `batch.anchored_at_ms`, `batch.anchor_target`, `batch.anchor_ref`,
+   * `batch.anchor_public_url`), plus `batch.batch_num` unless an anchored batch naming a
+   * `batch_num` was passed (then it is checked). `ok` says nothing about them.
+   */
+  unauthenticatedProofFields?: string[];
 }
 
 const UNAUTHENTICATED_FIELDS = ["batch_id", "hash_recipe"] as const;
+const UNAUTHENTICATED_PROOF_FIELDS = ["verify_algo", "verify_snippet"] as const;
+const UNAUTHENTICATED_BATCH_FIELDS = ["anchored_at_ms", "anchor_target", "anchor_ref", "anchor_public_url"] as const;
+
+function isObj(x: unknown): x is Record<string, unknown> {
+  return x !== null && typeof x === "object" && !Array.isArray(x);
+}
 
 /** Result of AuditResource.verifyChain over consecutive events. */
 export interface AuditChainVerification {
@@ -144,8 +163,8 @@ export interface AuditChainVerification {
   count: number;
   firstSeq: number | null;
   lastSeq: number | null;
-  /** Every problem found: a seq gap, a prev_event_hash that is not the previous event_hash, an event whose own hash fails, or a served field that differs from canonical. */
-  breaks: Array<{ seq: number; problem: "seq_gap" | "prev_hash_mismatch" | "event_hash_invalid" | "duplicate_seq" | "fields_mismatch" }>;
+  /** Every problem found: a seq gap, a prev_event_hash that is not the previous event_hash, an event whose own hash fails, a bound field that is missing or differs from canonical, or input that is not a list of events with integer seqs (seq_invalid, seq null). */
+  breaks: Array<{ seq: number | null; problem: "seq_gap" | "prev_hash_mismatch" | "event_hash_invalid" | "duplicate_seq" | "fields_mismatch" | "seq_invalid" }>;
 }
 
 // ── Internal byte helpers (shared by verifyProof + verifyProofAsync) ─────────
@@ -343,51 +362,105 @@ export class AuditResource extends Resource {
     return expectedProofLength(leafCount);
   }
 
-  /** Recompute event_hash = sha256(prev_event_hash + canonical) and check canonical.seq. */
+  /**
+   * Recompute event_hash = sha256(prev_event_hash + canonical) and check canonical.seq.
+   * Never throws on JSON-shaped input: anything malformed is false.
+   */
   static verifyEventHash(event: Pick<AuditEvent, "seq" | "prev_event_hash" | "event_hash" | "canonical">): boolean {
-    if (!isHex32(event.prev_event_hash) || !isHex32(event.event_hash) || typeof event.canonical !== "string") {
-      return false;
-    }
-    // canonical must have exactly one reading (parseLossless refuses repeated keys) and
-    // commit to the same seq, as a number of the same value.
-    let c: unknown;
     try {
-      c = parseLossless(event.canonical);
+      if (!isObj(event)) return false;
+      if (!isHex32(event.prev_event_hash) || !isHex32(event.event_hash) || typeof event.canonical !== "string") {
+        return false;
+      }
+      // canonical must have exactly one reading (parseLossless refuses repeated keys) and
+      // commit to the same seq, as a number of the same value.
+      const c = parseCanonical(event.canonical);
+      if (!isObj(c)) return false;
+      if (!valueEqual(c.seq, event.seq, false)) return false;
+      const sha256 = resolveSyncSha256();
+      const bytes = new TextEncoder().encode(event.prev_event_hash.toLowerCase() + event.canonical);
+      return bytesToHex(sha256(bytes)) === event.event_hash.toLowerCase();
     } catch {
       return false;
     }
-    if (!c || typeof c !== "object" || Array.isArray(c)) return false;
-    if (!valueEqual((c as Record<string, unknown>).seq, event.seq, false)) return false;
-    const sha256 = resolveSyncSha256();
-    const bytes = new TextEncoder().encode(event.prev_event_hash.toLowerCase() + event.canonical);
-    return bytesToHex(sha256(bytes)) === event.event_hash.toLowerCase();
   }
 
-  /** Run all checks for one event given getEvent() + getProof() data. */
+  /**
+   * Run all checks for one event given getEvent() + getProof() data. Never throws on
+   * JSON-shaped input: anything malformed is `ok: false` with a reason.
+   */
   static verifyEvent(event: AuditEvent, proof: MerkleProof, root?: string | AnchoredBatch): AuditVerification {
+    try {
+      return AuditResource.verifyEventBody(event, proof, root);
+    } catch (e) {
+      return {
+        ok: false,
+        checks: {},
+        reason: "malformed input (" + ((e as Error)?.name || "Error") + ")",
+        rootSource: root === undefined || root === null ? "proof" : "provided",
+        independent: false,
+        unauthenticatedFields: [],
+        unauthenticatedProofFields: [],
+      };
+    }
+  }
+
+  private static verifyEventBody(event: AuditEvent, proof: MerkleProof, root?: string | AnchoredBatch): AuditVerification {
     const checks: Record<string, boolean> = {};
-    const rootSource: "provided" | "proof" = root ? "provided" : "proof";
+    // A root read from the proof response only shows the API agrees with itself; a root the
+    // caller supplies (the externally anchored one) is what makes the check independent. A
+    // passed root must be usable: never fall back to the proof's own root behind a caller who
+    // meant to check against something else.
+    const rootSource: "provided" | "proof" = root === undefined || root === null ? "proof" : "provided";
     // An anchored batch ({merkle_root, first_seq, last_seq}) fixes the bounds too: the proof
     // length is derived from them, so the API cannot pick a batch size that fits its proof.
-    const anchored = root && typeof root === "object" ? root : null;
-    const rootHex = anchored ? anchored.merkle_root : (root as string | undefined);
+    const anchored = isObj(root) ? (root as unknown as Record<string, unknown>) : null;
+    const candidate = anchored ? anchored.merkle_root : root;
+    const rootHex = rootSource === "provided" && isHex32(candidate) ? candidate : null;
+    const prov = {
+      rootSource,
+      independent: false, // set when the Merkle check actually runs against the passed root
+      unauthenticatedFields: [] as string[],
+      unauthenticatedProofFields: [] as string[],
+    };
+    if (!isObj(event) || !isObj(proof)) {
+      return { ok: false, checks, reason: "event and proof must be objects", ...prov };
+    }
     const ev = event as unknown as Record<string, unknown>;
-    const unauthenticatedFields = UNAUTHENTICATED_FIELDS.filter((f) => ev[f] !== undefined && ev[f] !== null);
+    const pr = proof as unknown as Record<string, unknown>;
+    prov.unauthenticatedFields = UNAUTHENTICATED_FIELDS.filter((f) => ev[f] !== undefined && ev[f] !== null);
+    if (rootSource === "provided" && rootHex === null) {
+      return { ok: false, checks, reason: (anchored ? "anchored batch merkle_root" : "root") + " must be a 64-hex Merkle root", ...prov };
+    }
+    if (pr.batch !== undefined && pr.batch !== null && !isObj(pr.batch)) {
+      return { ok: false, checks, reason: "proof.batch must be an object", ...prov };
+    }
+    const batch = (pr.batch ?? {}) as Record<string, unknown>;
     checks.event_hash = AuditResource.verifyEventHash(event);
     // The hash proves only `canonical`; every bound field a caller reads must be served and must
     // be the value it commits to.
     checks.fields_match_canonical = fieldsMatchCanonical(event, { requireAll: true });
     checks.same_event =
-      proof.seq === event.seq && String(proof.event_hash).toLowerCase() === String(event.event_hash).toLowerCase();
-    const bounds = anchored ?? proof.batch;
-    const first = bounds?.first_seq as unknown;
-    const last = bounds?.last_seq as unknown;
+      Number.isSafeInteger(event.seq) && pr.seq === event.seq && isHex32(pr.event_hash) &&
+      pr.event_hash.toLowerCase() === String(event.event_hash).toLowerCase();
+    const bounds = anchored ?? batch;
+    const first = bounds.first_seq;
+    const last = bounds.last_seq;
     if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last) || (first as number) < 1 || (last as number) < (first as number)) {
-      return { ok: false, checks, reason: (anchored ? "anchored batch" : "proof.batch") + " has no valid first_seq/last_seq", rootSource, independent: rootSource === "provided", unauthenticatedFields };
+      return { ok: false, checks, reason: (anchored ? "anchored batch" : "proof.batch") + " has no valid first_seq/last_seq", ...prov };
     }
-    if (anchored && proof.batch) {
-      checks.batch_matches_anchor =
-        Number(proof.batch.first_seq) === first && Number(proof.batch.last_seq) === last;
+    let batchNumChecked = false;
+    if (anchored) {
+      const sameBounds = batch.first_seq === first && batch.last_seq === last;
+      // The anchored batch_num (when the caller has one) must be the batch the proof names.
+      const aNum = anchored.batch_num;
+      const pNum = batch.batch_num;
+      let sameNum = true;
+      if (aNum !== undefined && aNum !== null) {
+        batchNumChecked = true;
+        sameNum = Number.isSafeInteger(aNum) && (pNum === undefined || pNum === null || pNum === aNum);
+      }
+      checks.batch_matches_anchor = sameBounds && sameNum;
     }
     const leafCount = (last as number) - (first as number) + 1;
     const expLen = expectedProofLength(leafCount);
@@ -397,16 +470,25 @@ export class AuditResource extends Resource {
     // leaf_index that disagrees places the event somewhere else in the batch.
     const pos = Number.isSafeInteger(event.seq) ? event.seq - (first as number) : null;
     const bseq = ev.batch_seq as unknown;
-    const leaf = (proof as unknown as Record<string, unknown>).leaf_index as unknown;
+    const leaf = pr.leaf_index;
     checks.position_in_batch =
       pos !== null &&
       (bseq === undefined || bseq === null || (Number.isSafeInteger(bseq) && bseq === pos)) &&
       (leaf === undefined || leaf === null || (Number.isSafeInteger(leaf) && leaf === pos));
-    checks.server_length_agrees =
-      proof.expected_proof_length === undefined || Number(proof.expected_proof_length) === expLen;
+    const serverLen = pr.expected_proof_length;
+    checks.server_length_agrees = serverLen === undefined || serverLen === null || serverLen === expLen;
+    // leaf_count is the batch size the bounds fix; a served one that disagrees describes another batch.
+    const servedCount = pr.leaf_count;
+    checks.leaf_count_agrees = servedCount === undefined || servedCount === null || servedCount === leafCount;
+    prov.independent = rootHex !== null;
     checks.merkle = AuditResource.verifyProof(
-      event.event_hash, rootHex ?? proof.batch?.merkle_root, proof.merkle_proof, expLen,
+      event.event_hash, (rootHex ?? batch.merkle_root) as string, pr.merkle_proof as string[], expLen,
     );
+    prov.unauthenticatedProofFields = [
+      ...UNAUTHENTICATED_PROOF_FIELDS.filter((f) => pr[f] !== undefined && pr[f] !== null),
+      ...UNAUTHENTICATED_BATCH_FIELDS.filter((f) => batch[f] !== undefined && batch[f] !== null).map((f) => "batch." + f),
+      ...(batch.batch_num !== undefined && batch.batch_num !== null && !batchNumChecked ? ["batch.batch_num"] : []),
+    ];
     const failed = Object.entries(checks).filter(([, v]) => !v).map(([k]) => k);
     if ((event as any).canonical_withheld) {
       return {
@@ -414,9 +496,7 @@ export class AuditResource extends Resource {
         checks,
         leafCount,
         expectedProofLength: expLen,
-        rootSource,
-        independent: rootSource === "provided",
-        unauthenticatedFields,
+        ...prov,
         reason:
           "canonical withheld for this event (account identifiers redacted); only Merkle inclusion was checked. " +
           "Fetch it with the key of the account it names to verify content.",
@@ -428,42 +508,51 @@ export class AuditResource extends Resource {
       leafCount,
       expectedProofLength: expLen,
       reason: failed.length ? `failed: ${failed.join(", ")}` : null,
-      rootSource,
-      independent: rootSource === "provided",
-      unauthenticatedFields,
+      ...prov,
     };
   }
 
   /**
    * Check that consecutive events form one unbroken hash chain: seqs are contiguous, each
-   * event's prev_event_hash is the previous event's event_hash, and every event's own
-   * event_hash recomputes. verifyEvent checks one event against itself and its proof; it
-   * cannot see a deleted or reordered predecessor — this can, over the range you pass.
-   * Pass events from getEvent()/listEvents for a contiguous seq range (any order).
+   * event's prev_event_hash is the previous event's event_hash, every event's own event_hash
+   * recomputes, and every bound field canonical carries is served with the value it commits to
+   * (as in verifyEvent, so an event with its payload removed is a break). verifyEvent checks one
+   * event against itself and its proof; it cannot see a deleted or reordered predecessor — this
+   * can, over the range you pass. Pass getEvent() data for a contiguous seq range (any order).
+   * Never throws on JSON-shaped input.
    */
   static verifyChain(events: Array<Pick<AuditEvent, "seq" | "prev_event_hash" | "event_hash" | "canonical"> & Partial<AuditEvent>>): AuditChainVerification {
-    const sorted = [...events].sort((a, b) => Number(a.seq) - Number(b.seq));
-    const breaks: AuditChainVerification["breaks"] = [];
-    for (let k = 0; k < sorted.length; k++) {
-      const e = sorted[k]!;
-      if (!AuditResource.verifyEventHash(e)) breaks.push({ seq: Number(e.seq), problem: "event_hash_invalid" });
-      // Every field passed alongside canonical must be the value canonical commits to.
-      else if (!fieldsMatchCanonical(e)) breaks.push({ seq: Number(e.seq), problem: "fields_mismatch" });
-      if (k === 0) continue;
-      const p = sorted[k - 1]!;
-      if (Number(e.seq) === Number(p.seq)) { breaks.push({ seq: Number(e.seq), problem: "duplicate_seq" }); continue; }
-      if (Number(e.seq) !== Number(p.seq) + 1) breaks.push({ seq: Number(e.seq), problem: "seq_gap" });
-      else if (String(e.prev_event_hash).toLowerCase() !== String(p.event_hash).toLowerCase()) {
-        breaks.push({ seq: Number(e.seq), problem: "prev_hash_mismatch" });
+    const invalid = (count: number): AuditChainVerification => ({
+      ok: false, count, firstSeq: null, lastSeq: null, breaks: count ? [{ seq: null, problem: "seq_invalid" }] : [],
+    });
+    try {
+      if (!Array.isArray(events)) return invalid(0);
+      if (!events.length || !events.every((e) => isObj(e) && Number.isSafeInteger(e.seq))) return invalid(events.length);
+      const sorted = [...events].sort((a, b) => a.seq - b.seq);
+      const breaks: AuditChainVerification["breaks"] = [];
+      for (let k = 0; k < sorted.length; k++) {
+        const e = sorted[k]!;
+        if (!AuditResource.verifyEventHash(e)) breaks.push({ seq: e.seq, problem: "event_hash_invalid" });
+        // Every bound field canonical carries must be served, with the value canonical commits to.
+        else if (!fieldsMatchCanonical(e, { requireAll: true })) breaks.push({ seq: e.seq, problem: "fields_mismatch" });
+        if (k === 0) continue;
+        const p = sorted[k - 1]!;
+        if (e.seq === p.seq) { breaks.push({ seq: e.seq, problem: "duplicate_seq" }); continue; }
+        if (e.seq !== p.seq + 1) breaks.push({ seq: e.seq, problem: "seq_gap" });
+        else if (String(e.prev_event_hash).toLowerCase() !== String(p.event_hash).toLowerCase()) {
+          breaks.push({ seq: e.seq, problem: "prev_hash_mismatch" });
+        }
       }
+      return {
+        ok: breaks.length === 0,
+        count: sorted.length,
+        firstSeq: sorted[0]!.seq,
+        lastSeq: sorted[sorted.length - 1]!.seq,
+        breaks,
+      };
+    } catch {
+      return invalid(Array.isArray(events) ? events.length : 0);
     }
-    return {
-      ok: sorted.length > 0 && breaks.length === 0,
-      count: sorted.length,
-      firstSeq: sorted.length ? Number(sorted[0]!.seq) : null,
-      lastSeq: sorted.length ? Number(sorted[sorted.length - 1]!.seq) : null,
-      breaks,
-    };
   }
 
   /**
@@ -505,6 +594,36 @@ export class AuditResource extends Resource {
       hash = new Uint8Array(await subtle.digest("SHA-256", pair));
     }
     return bytesToHex(hash) === root.toLowerCase();
+  }
+}
+
+// Real events nest a few levels; this bound keeps the recursive parser and the field comparison far
+// from the engine's stack limit (and matches the Python SDK).
+const MAX_CANONICAL_DEPTH = 64;
+
+/** Deepest [ / { nesting in `text`, ignoring brackets inside JSON strings. */
+function nestingDepth(text: string): number {
+  let depth = 0, deepest = 0, inStr = false, esc = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (ch === "\\") esc = true;
+      else if (ch === '"') inStr = false;
+    } else if (ch === '"') inStr = true;
+    else if (ch === "[" || ch === "{") { if (++depth > deepest) deepest = depth; }
+    else if (ch === "]" || ch === "}") depth--;
+  }
+  return deepest;
+}
+
+/** `canonical` parsed strictly (parseLossless), or null when it is not one bounded JSON reading. */
+function parseCanonical(text: string): unknown {
+  if (nestingDepth(text) > MAX_CANONICAL_DEPTH) return null;
+  try {
+    return parseLossless(text);
+  } catch {
+    return null;
   }
 }
 
@@ -640,14 +759,17 @@ function valueEqual(c: unknown, v: unknown, losslessNumbers: boolean): boolean {
  * type and value; inside `payload` a canonical number may be served as its plain decimal string.
  */
 export function fieldsMatchCanonical(event: Partial<AuditEvent>, options: { requireAll?: boolean } = {}): boolean {
-  if (typeof event.canonical !== "string") return false;
-  let c: any;
   try {
-    c = parseLossless(event.canonical);
+    return fieldsMatchCanonicalImpl(event, options);
   } catch {
-    return false;
+    return false; // a verifier answers false, it does not throw at the caller
   }
-  if (!c || typeof c !== "object" || Array.isArray(c)) return false;
+}
+
+function fieldsMatchCanonicalImpl(event: Partial<AuditEvent>, options: { requireAll?: boolean }): boolean {
+  if (!isObj(event) || typeof event.canonical !== "string") return false;
+  const c: any = parseCanonical(event.canonical);
+  if (!isObj(c)) return false;
   for (const f of BOUND_FIELDS) {
     if (!(f in event)) {
       // requireAll (verifyEvent): a field canonical commits to must be served, or a reader

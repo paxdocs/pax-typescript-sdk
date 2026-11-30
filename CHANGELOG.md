@@ -1,5 +1,14 @@
 # @predictasiax/api Changelog
 
+## v3.3.4 — 2026-11-30
+
+### Security
+- `verifyEvent` (and `verify`): a `root` that is passed must be a valid 64-hex Merkle root, either bare or as the anchored batch's `merkle_root`. An anchored batch without `merkle_root` fell back to the root inside the proof response while the result still said `independent: true`; it now fails with a reason, as any other unusable root does. `independent` is true only when the Merkle check ran against the passed root.
+- `verifyEvent`, `verifyEventHash`, `verifyChain` and `fieldsMatchCanonical` never throw on JSON-shaped input; anything malformed is `false` / `ok: false`. A `canonical` nested more than 64 levels deep is refused (same bound as the Python SDK).
+- `verifyEvent` checks the proof's `leaf_count` against the batch bounds (`last_seq - first_seq + 1`) as `checks.leaf_count_agrees`, and `expected_proof_length` must be that integer (a numeric string no longer passes). When the anchored batch you pass includes `batch_num`, `checks.batch_matches_anchor` also requires the proof's `batch.batch_num` to equal it.
+- `AuditVerification.unauthenticatedProofFields` lists the served proof fields nothing verifiable commits to (`verify_algo`, `verify_snippet`, `batch.anchored_at_ms`, `batch.anchor_target`, `batch.anchor_ref`, `batch.anchor_public_url`, and `batch.batch_num` unless your anchored batch names one). `ok` says nothing about them.
+- `verifyChain` requires every bound field `canonical` carries to be served, as `verifyEvent` does, so an event with its `payload` (or `created_at_ms`) removed is a `fields_mismatch` break. Pass `getEvent()` data, which serves every bound field. Seqs must be safe integers; anything else is a `seq_invalid` break (`seq: null`).
+
 ## v3.3.3 — 2026-11-28
 
 ### Security

@@ -117,9 +117,11 @@ Every platform event is hash-chained and batched into SHA-256 Merkle trees. Veri
 
 ```ts
 const r = await pub.audit.verify(1866215);
-// r.ok, r.checks = { event_hash, fields_match_canonical, same_event, seq_in_batch, position_in_batch, server_length_agrees, merkle }
-// r.rootSource = "proof" | "provided"; r.independent is true only when you passed the anchored root
-// r.unauthenticatedFields: served fields nothing verifiable commits to (batch_id, hash_recipe);
+// r.ok, r.checks = { event_hash, fields_match_canonical, same_event, seq_in_batch, position_in_batch, server_length_agrees, leaf_count_agrees, merkle }
+// r.rootSource = "proof" | "provided"; r.independent is true only when the Merkle check ran against the
+// anchored root you passed (a root that is not a 64-hex digest fails instead of falling back to the proof's root)
+// r.unauthenticatedFields / r.unauthenticatedProofFields: served event / proof fields nothing verifiable
+// commits to (batch_id, hash_recipe; anchor metadata such as batch.anchored_at_ms);
 // identify a batch by batch_num / first_seq / last_seq
 
 // Low level
@@ -137,7 +139,7 @@ Chain continuity over a range (catches a deleted, reordered or substituted event
 ```ts
 const events = await Promise.all([100, 101, 102].map((seq) => pub.audit.getEvent(seq)));
 const c = AuditResource.verifyChain(events);
-// c.ok, c.breaks = [{ seq, problem: "seq_gap" | "prev_hash_mismatch" | "event_hash_invalid" | "duplicate_seq" }]
+// c.ok, c.breaks = [{ seq, problem: "seq_gap" | "prev_hash_mismatch" | "event_hash_invalid" | "fields_mismatch" | "duplicate_seq" | "seq_invalid" }]
 ```
 
 Payload numbers are compared against `canonical` as exact decimals, so two amounts that differ only past double precision do not match.

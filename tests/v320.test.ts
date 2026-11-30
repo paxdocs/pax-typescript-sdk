@@ -10,7 +10,8 @@ const sha = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
 
 function mkEvent(seq: number, prev: string, payload: Record<string, unknown>) {
   const canonical = JSON.stringify({ seq, event_type: "t", payload });
-  return { seq, prev_event_hash: prev, canonical, event_hash: sha(prev + canonical) };
+  // served the way GET /v1/audit/events/{seq} serves it: the bound fields next to canonical
+  return { seq, event_type: "t", payload, prev_event_hash: prev, canonical, event_hash: sha(prev + canonical) };
 }
 function chain(n: number) {
   const out = [];
