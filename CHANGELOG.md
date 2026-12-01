@@ -183,14 +183,13 @@ v2.3.0 and v2.4.0 shipped on npm without changelog entries. The additive resourc
 - **New types**: `AuditStatus`, `AuditBatch`, `AuditEvent`, `MerkleProof`.
 
 ### Why this matters
-Polymarket and OPINION Labs both publish smart-contract audit PDFs, but
-neither exposes a live public verifier over their operational ledger. PAX now
-does — auditors can chain-verify every fill without contacting PAX support.
+The operational ledger now has a live public verifier: auditors can
+chain-verify every fill themselves, without contacting PAX support.
 
 ## v2.1.0 — 2026-09-05
 ## v2.1.0 — 2026-09-05
 
-**Polymarket-parity + surpass surface.**
+**Batch order surface.**
 
 ### Added
 - **`pax.orders.placeBatch(orders)`** — POST `/v1/orders/batch`, up to 25 orders
@@ -252,7 +251,7 @@ does — auditors can chain-verify every fill without contacting PAX support.
 
 - All other resources (`pax.markets`, `pax.orders`, `pax.account`, `pax.keys`,
   `pax.templates`, `pax.grants`) — API contracts unchanged.
-- HMAC signing (Polymarket-compatible 5-header pattern), auto Idempotency-Key
+- HMAC signing (5-header pattern), auto Idempotency-Key
   on writes, isomorphic WebSocket, retry with backoff, error hierarchy.
 
 ## v1.1.0 — 2026-08-11
