@@ -101,6 +101,16 @@ describe("orders.waitForFill", () => {
     expect(r.status).toBe("filled");
   });
 
+  it("rides out a network error", async () => {
+    let n = 0;
+    const fetch = vi.fn(async () => {
+      if (n++ === 0) throw new TypeError("fetch failed");
+      return new Response(JSON.stringify({ ok: true, data: { orders: [order(ID, "FILLED", "10")], count: 1 } }), { status: 200, headers: { "content-type": "application/json" } });
+    }) as unknown as typeof globalThis.fetch;
+    const r = await mk(fetch).orders.waitForFill(ID, { pollIntervalMs: 1 });
+    expect(r.status).toBe("filled");
+  });
+
   it("throws other errors at once", async () => {
     const { fetch } = seqFetch([{ status: 400, body: { ok: false, error: { code: "VALIDATION_FAILED", message: "bad" } } }]);
     await expect(mk(fetch).orders.waitForFill(ID, { pollIntervalMs: 1 })).rejects.toBeInstanceOf(PaxValidationError);

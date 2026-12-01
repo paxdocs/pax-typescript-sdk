@@ -134,7 +134,7 @@ console.log(res.settled_outcome);
 
 Both waits read the result over REST; a connected `PaxWSClient` passed as `ws` to `waitForFill` only
 ends the wait sooner. They throw `PaxWaitTimeoutError` (with `last`, the last state read) or
-`PaxWaitAbortedError`, and keep waiting through 429 and 5xx responses.
+`PaxWaitAbortedError`, and keep waiting through 429, 5xx and network errors.
 
 ### Audit log verification
 

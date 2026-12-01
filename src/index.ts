@@ -67,7 +67,7 @@ export type {
   PlaceOrderParams, ListOrdersParams, OrderHistoryParams, OrderRow, OrderList,
   BatchOrderResultItem, BatchOrdersResult, OrderListStatus, OrderEventSource, WaitForFillOptions, WaitForFillResult,
 } from "./resources/orders.js";
-export { PaxWaitTimeoutError, PaxWaitAbortedError } from "./wait.js";
+export { PaxWaitTimeoutError, PaxWaitAbortedError, isTransientWaitError } from "./wait.js";
 export { FeesResource } from "./resources/fees.js";
 export type { FeeEstimateParams, FeeEstimate } from "./resources/fees.js";
 export { AuditResource, expectedProofLength, fieldsMatchCanonical } from "./resources/audit.js";

@@ -18,8 +18,7 @@ import type { RequestOptions } from "../request-options.js";
 import type { Envelope } from "../types.js";
 import { Resource } from "./base.js";
 import type { QueryParams } from "../http.js";
-import { PaxRateLimitError, PaxServerError } from "../errors.js";
-import { waitLoop } from "../wait.js";
+import { isTransientWaitError, waitLoop } from "../wait.js";
 
 export interface ListMarketsParams {
   category?: string;
@@ -179,7 +178,8 @@ export class MarketsResource extends Resource {
 
   /**
    * Wait until a market settles and return its resolution (status "settled", settled_outcome).
-   * Throws PaxWaitTimeoutError / PaxWaitAbortedError. Transient errors (429, 5xx) are retried.
+   * Throws PaxWaitTimeoutError / PaxWaitAbortedError. Transient failures (429, 5xx, network
+   * errors) are retried at the poll interval; any other error is thrown.
    */
   async waitForSettlement(marketId: string, o: WaitForSettlementOptions = {}): Promise<MarketResolution> {
     const r = await waitLoop<MarketResolution | null>({
@@ -192,7 +192,7 @@ export class MarketsResource extends Resource {
           const res = (await this.resolution(marketId)) as MarketResolution;
           return { state: res, done: String(res?.status ?? "").toLowerCase() === "settled" };
         } catch (e) {
-          if (e instanceof PaxRateLimitError || e instanceof PaxServerError) return { state: null, done: false };
+          if (isTransientWaitError(e)) return { state: null, done: false };
           throw e;
         }
       },

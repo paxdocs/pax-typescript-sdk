@@ -15,8 +15,7 @@ import type { RequestOptions } from "../request-options.js";
 import type { Decimal, Envelope } from "../types.js";
 import { Resource } from "./base.js";
 import type { QueryParams } from "../http.js";
-import { PaxRateLimitError, PaxServerError } from "../errors.js";
-import { waitLoop } from "../wait.js";
+import { isTransientWaitError, waitLoop } from "../wait.js";
 
 export interface PlaceOrderParams {
   marketId: string;
@@ -201,7 +200,7 @@ export class OrdersResource extends Resource {
    *
    * Accepts an order id or the result of `place()`. Throws PaxWaitTimeoutError (with the last
    * order seen) when `timeoutMs` passes, PaxWaitAbortedError when `signal` aborts. Transient
-   * errors (429, 5xx) are retried at the poll interval; any other error is thrown.
+   * failures (429, 5xx, network errors) are retried at the poll interval; any other error is thrown.
    */
   async waitForFill(order: string | { order_id?: unknown; orderId?: unknown; id?: unknown }, o: WaitForFillOptions = {}): Promise<WaitForFillResult> {
     const id = typeof order === "string" ? order : String(order?.order_id ?? order?.orderId ?? order?.id ?? "");
@@ -241,7 +240,7 @@ export class OrdersResource extends Resource {
         try {
           hit = await find();
         } catch (e) {
-          if (e instanceof PaxRateLimitError || e instanceof PaxServerError) return { state: null, done: false };
+          if (isTransientWaitError(e)) return { state: null, done: false };
           throw e;
         }
         if (!hit) return { state: null, done: false };

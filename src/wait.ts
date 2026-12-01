@@ -6,7 +6,16 @@
  * are best-effort and can be missed across a reconnect.
  */
 
-import { PaxError } from "./errors.js";
+import { PaxError, PaxRateLimitError, PaxServerError } from "./errors.js";
+
+/**
+ * A failure a wait rides out: 429, 5xx, or no HTTP answer at all (network error, request
+ * timeout). An API error with a status (400, 401, 404, ...) is not; it is thrown.
+ */
+export function isTransientWaitError(e: unknown): boolean {
+  if (e instanceof PaxRateLimitError || e instanceof PaxServerError) return true;
+  return !(e instanceof PaxError);
+}
 
 /** Thrown when a wait reaches its `timeoutMs`. `last` is the most recent state read. */
 export class PaxWaitTimeoutError extends PaxError {
