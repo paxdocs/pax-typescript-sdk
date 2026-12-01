@@ -7,6 +7,8 @@
  *   GET  /v1/markets/{id}/orderbook        orderbook()     public
  *   GET  /v1/markets/{id}/price-history    priceHistory()  public
  *   GET  /v1/markets/{id}/resolution       resolution()    public
+ *   GET  /v1/markets/{id}/quote            quote()         public: average price, fee, depth
+ *                                          waitForSettlement() until the market settles
  *   POST /v1/composer/markets              create()
  */
 
@@ -16,6 +18,8 @@ import type { RequestOptions } from "../request-options.js";
 import type { Envelope } from "../types.js";
 import { Resource } from "./base.js";
 import type { QueryParams } from "../http.js";
+import { PaxRateLimitError, PaxServerError } from "../errors.js";
+import { waitLoop } from "../wait.js";
 
 export interface ListMarketsParams {
   category?: string;
@@ -38,6 +42,58 @@ export interface CreateMarketParams {
 }
 
 export type PriceHistoryRange = "1h" | "6h" | "1d" | "7d" | "30d" | "90d";
+
+export interface QuoteParams {
+  /** The outcome. */
+  side: "yes" | "no";
+  /** Default "buy". */
+  action?: "buy" | "sell";
+  /** USDT to spend (buy). */
+  amount?: number | string;
+  /** Shares to sell (sell). */
+  shares?: number | string;
+}
+
+/** What an order of this size would get right now, fee included. Nothing is placed. */
+export interface Quote {
+  market_id: string;
+  side: "yes" | "no";
+  action: "buy" | "sell";
+  /** false when the market has no order book to walk. */
+  book_routed: boolean;
+  best_price: { yes: number | string | null; no: number | string | null };
+  fill: {
+    shares: number | string;
+    /** Average price per share (decimal string). */
+    avg_price: string;
+    /** USDT paid (buy) or received (sell), fee included. */
+    total_usdt: string;
+    fee_usdt: string;
+    best_price: string;
+    worst_price: string;
+    /** false when the book cannot fill the whole size. */
+    filled_all: boolean;
+  } | null;
+}
+
+export interface MarketResolution {
+  market_id: string;
+  /** open, pending_resolution or settled. */
+  status: string;
+  settled_outcome?: string | null;
+  settled_outcome_index?: number | null;
+  settled_at_ms?: number | null;
+  pending_outcome?: string | null;
+  [k: string]: unknown;
+}
+
+export interface WaitForSettlementOptions {
+  /** Default 0: no limit (use `signal`). */
+  timeoutMs?: number;
+  /** Default 30 000 ms. */
+  pollIntervalMs?: number;
+  signal?: AbortSignal;
+}
 
 interface MarketListBody {
   data?: { markets?: Record<string, unknown>[]; page?: { next_cursor?: string | null } };
@@ -94,6 +150,54 @@ export class MarketsResource extends Resource {
     return this._apiPromise<unknown>(() =>
       this._http.request<Envelope<unknown>>("GET", `/v1/markets/${encodeURIComponent(marketId)}/resolution`, undefined, undefined, opts),
     );
+  }
+
+  /**
+   * Price an order without placing it: average price, fee, total and whether the book fills it.
+   * Public; no key needed.
+   *
+   *     const q = await pax.markets.quote(id, { side: "yes", amount: 25 });
+   *     if (q.fill?.filled_all) console.log(q.fill.avg_price, q.fill.fee_usdt);
+   */
+  quote(marketId: string, params: QuoteParams, opts?: RequestOptions): APIPromise<Quote> {
+    const action = params.action ?? "buy";
+    const side = String(params.side).toLowerCase();
+    if (side !== "yes" && side !== "no") throw new Error("quote: side must be 'yes' or 'no'");
+    if (action !== "buy" && action !== "sell") throw new Error("quote: action must be 'buy' or 'sell'");
+    const query: QueryParams = { side, action };
+    if (action === "buy") {
+      if (params.amount === undefined || !(Number(params.amount) > 0)) throw new Error("quote: a buy needs amount (USDT) > 0");
+      query.amount = String(params.amount);
+    } else {
+      if (params.shares === undefined || !(Number(params.shares) > 0)) throw new Error("quote: a sell needs shares > 0");
+      query.shares = String(params.shares);
+    }
+    return this._apiPromise<Quote>(() =>
+      this._http.request<Envelope<Quote>>("GET", `/v1/markets/${encodeURIComponent(marketId)}/quote`, query, undefined, opts),
+    );
+  }
+
+  /**
+   * Wait until a market settles and return its resolution (status "settled", settled_outcome).
+   * Throws PaxWaitTimeoutError / PaxWaitAbortedError. Transient errors (429, 5xx) are retried.
+   */
+  async waitForSettlement(marketId: string, o: WaitForSettlementOptions = {}): Promise<MarketResolution> {
+    const r = await waitLoop<MarketResolution | null>({
+      what: `market ${marketId} settlement`,
+      intervalMs: Math.max(1_000, o.pollIntervalMs ?? 30_000),
+      timeoutMs: o.timeoutMs ?? 0,
+      signal: o.signal,
+      read: async () => {
+        try {
+          const res = (await this.resolution(marketId)) as MarketResolution;
+          return { state: res, done: String(res?.status ?? "").toLowerCase() === "settled" };
+        } catch (e) {
+          if (e instanceof PaxRateLimitError || e instanceof PaxServerError) return { state: null, done: false };
+          throw e;
+        }
+      },
+    });
+    return r as MarketResolution;
   }
 
   create(params: CreateMarketParams, opts?: RequestOptions): APIPromise<unknown> {

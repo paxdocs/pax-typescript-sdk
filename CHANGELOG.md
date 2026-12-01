@@ -1,5 +1,15 @@
 # @predictasiax/api Changelog
 
+## v3.4.0 — 2026-12-01
+
+### Added
+- `markets.quote(id, { side, action, amount | shares })`: average price, fee, total, best and worst price and whether the book fills the whole size, without placing anything (`GET /v1/markets/{id}/quote`, public).
+- `orders.waitForFill(orderOrPlaceResult, { marketId, until, timeoutMs, pollIntervalMs, ws, signal })`: waits until the order is filled, cancelled, expired or rejected (`until: "any_fill"` also stops at the first partial fill) and returns the order as read over REST, with its normalized status and filled size. A connected `PaxWSClient` passed as `ws` ends the wait as soon as a `user_orders_update` for that order arrives; the result is still read over REST.
+- `markets.waitForSettlement(id, { timeoutMs, pollIntervalMs, signal })`: polls `GET /v1/markets/{id}/resolution` until `status` is `settled` and returns it.
+- `PaxWaitTimeoutError` (code `WAIT_TIMEOUT`, `last` = last state read) and `PaxWaitAbortedError` (code `WAIT_ABORTED`). Both waits keep going through 429 and 5xx responses; any other error is thrown.
+- `orders.list()` takes `status` (one or a list), `marketId`, `fromMs`, `toMs` and `cursor`; `OrderList.next_cursor` is set when the page is full.
+- `normalizeOrderStatus()`: one lower-case spelling per state (`PARTIAL` and `partially_filled` -> `partially_filled`, `canceled` -> `cancelled`).
+
 ## v3.3.4 — 2026-11-30
 
 ### Security

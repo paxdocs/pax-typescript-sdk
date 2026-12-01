@@ -85,6 +85,8 @@ pax.markets.categories()                             // GET  /v1/markets/categor
 pax.markets.orderbook(id)                            // GET  /v1/markets/{id}/orderbook      (public)
 pax.markets.priceHistory(id, { range: "7d" })        // GET  /v1/markets/{id}/price-history  (public)
 pax.markets.resolution(id)                           // GET  /v1/markets/{id}/resolution     (public)
+pax.markets.quote(id, { side: "yes", amount: 25 })   // GET  /v1/markets/{id}/quote          (public)
+pax.markets.waitForSettlement(id, { timeoutMs })     // polls resolution until "settled"
 pax.markets.create({ title, rulesText, resolutionRule, primarySourceUrl,
                      cutoffTimeMs, resolutionDeadlineMs })   // POST /v1/composer/markets
 pax.templates.list()                                 // GET  /v1/markets/templates
@@ -92,7 +94,8 @@ pax.templates.list()                                 // GET  /v1/markets/templat
 // Orders — limit BUY of one outcome, price 0.01..0.99
 pax.orders.place({ marketId, side: "yes", price, size })     // POST   /v1/orders
 pax.orders.placeBatch([...])                                 // POST   /v1/orders/batch
-pax.orders.list({ limit })                                   // GET    /v1/orders
+pax.orders.list({ status, marketId, fromMs, toMs, cursor, limit })  // GET /v1/orders
+pax.orders.waitForFill(placed, { marketId, timeoutMs })      // polls /v1/orders until final
 pax.orders.history({ limit, cursor })                        // GET    /v1/orders/history
 pax.orders.cancel(orderId)                                   // DELETE /v1/orders/{id}
 pax.orders.cancelAll({ marketId })                           // POST   /v1/orders/cancel-all
@@ -110,6 +113,28 @@ pax.apply.retrieve("ba_...")                          // GET  /v1/apply/{code}
 pax.settle.me({ address })                            // POST /v1/builders/me/settle
 pax.grants.list()                                     // GET  /v1/grants
 ```
+
+### Price, then wait
+
+```ts
+// What 25 USDT buys right now, fee included. Nothing is placed.
+const q = await pax.markets.quote(marketId, { side: "yes", amount: 25 });
+if (!q.fill?.filled_all) throw new Error("not enough depth");
+console.log(q.fill.avg_price, q.fill.fee_usdt, q.fill.total_usdt);
+
+const placed = await pax.orders.place({ marketId, side: "yes", price: q.fill.worst_price, size: "10" });
+
+// Until filled, cancelled, expired or rejected (until: "any_fill" also stops at the first fill).
+const { status, filledSize } = await pax.orders.waitForFill(placed, { marketId, timeoutMs: 30_000 });
+
+// Until the market settles; timeoutMs 0 (the default) waits without a limit.
+const res = await pax.markets.waitForSettlement(marketId, { signal: AbortSignal.timeout(86_400_000) });
+console.log(res.settled_outcome);
+```
+
+Both waits read the result over REST; a connected `PaxWSClient` passed as `ws` to `waitForFill` only
+ends the wait sooner. They throw `PaxWaitTimeoutError` (with `last`, the last state read) or
+`PaxWaitAbortedError`, and keep waiting through 429 and 5xx responses.
 
 ### Audit log verification
 

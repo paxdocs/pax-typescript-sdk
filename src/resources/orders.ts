@@ -7,6 +7,7 @@
  *   GET    /v1/orders/history       history()
  *   DELETE /v1/orders/{id}          cancel()
  *   POST   /v1/orders/cancel-all    cancelAll()   all resting orders, or one market's
+ *                                   waitForFill() until an order is filled / final
  */
 
 import type { APIPromise } from "../api-promise.js";
@@ -14,6 +15,8 @@ import type { RequestOptions } from "../request-options.js";
 import type { Decimal, Envelope } from "../types.js";
 import { Resource } from "./base.js";
 import type { QueryParams } from "../http.js";
+import { PaxRateLimitError, PaxServerError } from "../errors.js";
+import { waitLoop } from "../wait.js";
 
 export interface PlaceOrderParams {
   marketId: string;
@@ -32,7 +35,59 @@ export interface PlaceOrderParams {
 }
 
 export interface ListOrdersParams {
+  /** 1..200, default 50. */
   limit?: number;
+  /** One or more of open, partially_filled, filled, cancelled, expired, rejected. */
+  status?: OrderListStatus | OrderListStatus[];
+  marketId?: string;
+  /** Orders created at or after this time (epoch ms). */
+  fromMs?: number;
+  /** Orders created before this time (epoch ms). */
+  toMs?: number;
+  /** `next_cursor` of the previous page. */
+  cursor?: string;
+}
+
+export type OrderListStatus = "open" | "partially_filled" | "filled" | "cancelled" | "expired" | "rejected";
+
+/** Lower-case status with one spelling per state ("PARTIAL" -> "partially_filled", "canceled" -> "cancelled"). */
+export function normalizeOrderStatus(s: unknown): string {
+  const k = String(s ?? "").trim().toLowerCase().replace(/^order_status_/, "");
+  if (k === "partial" || k === "partially_filled") return "partially_filled";
+  if (k === "canceled") return "cancelled";
+  return k;
+}
+
+const FINAL_STATUSES = new Set(["filled", "cancelled", "expired", "rejected"]);
+
+/** Minimal surface of `PaxWSClient` used to wake a wait early. */
+export interface OrderEventSource {
+  on(eventType: string, handler: (evt: Record<string, unknown>) => void): unknown;
+  off(eventType: string, handler: (evt: Record<string, unknown>) => void): unknown;
+}
+
+export interface WaitForFillOptions {
+  /** The order's market. Narrows the lookup; pass it whenever you have it. */
+  marketId?: string;
+  /** "final" (default): filled, cancelled, expired or rejected. "any_fill": also stop at the first partial fill. */
+  until?: "final" | "any_fill";
+  /** Default 60 000. 0 waits without a limit (use `signal` to stop). */
+  timeoutMs?: number;
+  /** Default 2 000 ms, or 10 000 ms when `ws` is given (pushes then wake the wait early). */
+  pollIntervalMs?: number;
+  /**
+   * A connected PaxWSClient signed in for private events and subscribed to `user_orders_update`.
+   * Its pushes end the wait sooner; the result is always read back over REST.
+   */
+  ws?: OrderEventSource;
+  signal?: AbortSignal;
+}
+
+export interface WaitForFillResult {
+  order: OrderRow;
+  /** Normalized status (see normalizeOrderStatus). */
+  status: string;
+  filledSize: string;
 }
 
 export interface OrderHistoryParams {
@@ -58,6 +113,8 @@ export interface OrderRow {
 export interface OrderList {
   orders: OrderRow[];
   count: number;
+  /** Set when the page is full; pass it back as `cursor`. */
+  next_cursor?: string | null;
 }
 
 export interface BatchOrderResultItem {
@@ -109,7 +166,15 @@ export class OrdersResource extends Resource {
   }
 
   list(params: ListOrdersParams = {}, opts?: RequestOptions): APIPromise<OrderList> {
-    const query: QueryParams = { limit: params.limit };
+    const status = Array.isArray(params.status) ? params.status.join(",") : params.status;
+    const query: QueryParams = {
+      limit: params.limit,
+      status,
+      market_id: params.marketId,
+      from_ms: params.fromMs,
+      to_ms: params.toMs,
+      cursor: params.cursor,
+    };
     return this._apiPromise<OrderList>(() =>
       this._http.request<Envelope<OrderList>>("GET", "/v1/orders", query, undefined, opts),
     );
@@ -126,6 +191,67 @@ export class OrdersResource extends Resource {
     return this._apiPromise<unknown>(() =>
       this._http.request<Envelope<unknown>>("DELETE", `/v1/orders/${encodeURIComponent(orderId)}`, undefined, undefined, opts),
     );
+  }
+
+  /**
+   * Wait until an order is filled or otherwise final, and return it as read over REST.
+   *
+   *     const r = await pax.orders.place({ marketId, side: "yes", price: "0.55", size: "10" });
+   *     const { status, filledSize } = await pax.orders.waitForFill(r, { marketId, timeoutMs: 30_000 });
+   *
+   * Accepts an order id or the result of `place()`. Throws PaxWaitTimeoutError (with the last
+   * order seen) when `timeoutMs` passes, PaxWaitAbortedError when `signal` aborts. Transient
+   * errors (429, 5xx) are retried at the poll interval; any other error is thrown.
+   */
+  async waitForFill(order: string | { order_id?: unknown; orderId?: unknown; id?: unknown }, o: WaitForFillOptions = {}): Promise<WaitForFillResult> {
+    const id = typeof order === "string" ? order : String(order?.order_id ?? order?.orderId ?? order?.id ?? "");
+    if (!id) throw new Error("waitForFill: an order id (or the result of place()) is required");
+    const until = o.until ?? "final";
+    const intervalMs = Math.max(250, o.pollIntervalMs ?? (o.ws ? 10_000 : 2_000));
+    const find = async (): Promise<OrderRow | null> => {
+      let cursor: string | undefined;
+      for (let page = 0; page < 3; page++) {
+        const list = await this.list({ marketId: o.marketId, limit: 200, cursor });
+        const hit = (list.orders ?? []).find((x) => String(x.id) === id);
+        if (hit) return hit;
+        if (!list.next_cursor) return null;
+        cursor = list.next_cursor;
+      }
+      return null;
+    };
+    const subscribe = o.ws
+      ? (wake: () => void) => {
+          const h = (evt: Record<string, unknown>) => {
+            const d = (evt.data ?? evt.payload ?? evt) as Record<string, unknown>;
+            const eid = d.orderId ?? d.order_id ?? evt.orderId ?? evt.order_id;
+            if (eid == null || String(eid) === id) wake();
+          };
+          o.ws!.on("user_orders_update", h);
+          return () => { o.ws!.off("user_orders_update", h); };
+        }
+      : undefined;
+    const row = await waitLoop<OrderRow | null>({
+      what: `order ${id}`,
+      intervalMs,
+      timeoutMs: o.timeoutMs ?? 60_000,
+      signal: o.signal,
+      subscribe,
+      read: async () => {
+        let hit: OrderRow | null;
+        try {
+          hit = await find();
+        } catch (e) {
+          if (e instanceof PaxRateLimitError || e instanceof PaxServerError) return { state: null, done: false };
+          throw e;
+        }
+        if (!hit) return { state: null, done: false };
+        const st = normalizeOrderStatus(hit.status);
+        const done = FINAL_STATUSES.has(st) || (until === "any_fill" && Number(hit.filled_size) > 0);
+        return { state: hit, done };
+      },
+    });
+    const final = row as OrderRow;
+    return { order: final, status: normalizeOrderStatus(final.status), filledSize: String(final.filled_size ?? "0") };
   }
 
   cancelAll(params: { marketId?: string } = {}, opts?: RequestOptions): APIPromise<unknown> {

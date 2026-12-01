@@ -57,14 +57,17 @@ export { computeBackoff, runWithRetry } from "./retry.js";
 
 // Resource classes (for advanced typing / DI)
 export { MarketsResource } from "./resources/markets.js";
-export type { ListMarketsParams, CreateMarketParams, PriceHistoryRange } from "./resources/markets.js";
+export type {
+  ListMarketsParams, CreateMarketParams, PriceHistoryRange, QuoteParams, Quote, MarketResolution, WaitForSettlementOptions,
+} from "./resources/markets.js";
 export { TemplatesResource } from "./resources/templates.js";
 export type { ListTemplatesParams } from "./resources/templates.js";
-export { OrdersResource } from "./resources/orders.js";
+export { OrdersResource, normalizeOrderStatus } from "./resources/orders.js";
 export type {
   PlaceOrderParams, ListOrdersParams, OrderHistoryParams, OrderRow, OrderList,
-  BatchOrderResultItem, BatchOrdersResult,
+  BatchOrderResultItem, BatchOrdersResult, OrderListStatus, OrderEventSource, WaitForFillOptions, WaitForFillResult,
 } from "./resources/orders.js";
+export { PaxWaitTimeoutError, PaxWaitAbortedError } from "./wait.js";
 export { FeesResource } from "./resources/fees.js";
 export type { FeeEstimateParams, FeeEstimate } from "./resources/fees.js";
 export { AuditResource, expectedProofLength, fieldsMatchCanonical } from "./resources/audit.js";

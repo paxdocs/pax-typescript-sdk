@@ -22,7 +22,7 @@ import type { Env } from "./types.js";
 import { chainSignals, mergeHeaders, type RequestOptions } from "./request-options.js";
 import { runWithRetry } from "./retry.js";
 
-export const VERSION = "3.3.4";
+export const VERSION = "3.4.0";
 
 // One origin for every environment; sandbox is a tier on the key. Resource
 // methods add the `/v1/...` path, so the base URL is the origin only.
