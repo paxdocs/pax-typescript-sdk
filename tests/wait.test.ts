@@ -155,6 +155,13 @@ describe("orders.waitForFill", () => {
     expect(handlers.get("user_orders_update")?.length).toBe(0);
   });
 
+  it("finds the id in every place() result shape", async () => {
+    for (const placed of [{ order_id: ID }, { orderId: ID }, { order: { id: ID } }]) {
+      const { fetch } = seqFetch([ok({ orders: [order(ID, "FILLED", "10")], count: 1 })]);
+      expect((await mk(fetch).orders.waitForFill(placed as any, { pollIntervalMs: 1 })).status).toBe("filled");
+    }
+  });
+
   it("requires an id", async () => {
     const { fetch } = seqFetch([ok({})]);
     await expect(mk(fetch).orders.waitForFill({} as any)).rejects.toThrow(/order id/);

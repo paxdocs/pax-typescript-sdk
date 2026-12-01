@@ -65,7 +65,7 @@ export type { ListTemplatesParams } from "./resources/templates.js";
 export { OrdersResource, normalizeOrderStatus } from "./resources/orders.js";
 export type {
   PlaceOrderParams, ListOrdersParams, OrderHistoryParams, OrderRow, OrderList,
-  BatchOrderResultItem, BatchOrdersResult, OrderListStatus, OrderEventSource, WaitForFillOptions, WaitForFillResult,
+  BatchOrderResultItem, BatchOrdersResult, PlacedOrder, OrderListStatus, OrderEventSource, WaitForFillOptions, WaitForFillResult,
 } from "./resources/orders.js";
 export { PaxWaitTimeoutError, PaxWaitAbortedError, isTransientWaitError } from "./wait.js";
 export { FeesResource } from "./resources/fees.js";

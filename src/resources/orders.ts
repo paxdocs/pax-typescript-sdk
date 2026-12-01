@@ -149,11 +149,30 @@ function toWire(p: PlaceOrderParams): Record<string, unknown> {
   return body;
 }
 
+/** The engine's answer to a placed order. `order_id` identifies it (pass the whole object to waitForFill). */
+export interface PlacedOrder {
+  ok?: boolean;
+  order_id?: string;
+  status?: string;
+  filled_size?: string | number;
+  [k: string]: unknown;
+}
+
+/** The order id inside a place() result (or the id itself). */
+function placedOrderId(order: unknown): string {
+  if (typeof order === "string") return order;
+  if (!order || typeof order !== "object") return "";
+  const o = order as Record<string, unknown>;
+  const nested = (o.order && typeof o.order === "object" ? o.order : {}) as Record<string, unknown>;
+  const id = o.order_id ?? o.orderId ?? o.id ?? nested.id ?? nested.order_id;
+  return id == null ? "" : String(id);
+}
+
 export class OrdersResource extends Resource {
-  place(params: PlaceOrderParams, opts?: RequestOptions): APIPromise<unknown> {
+  place(params: PlaceOrderParams, opts?: RequestOptions): APIPromise<PlacedOrder> {
     const body = toWire(params); // built once: client_order_id is stable across retries
-    return this._apiPromise<unknown>(() =>
-      this._http.request<Envelope<unknown>>("POST", "/v1/orders", undefined, body, opts),
+    return this._apiPromise<PlacedOrder>(() =>
+      this._http.request<Envelope<PlacedOrder>>("POST", "/v1/orders", undefined, body, opts),
     );
   }
 
@@ -202,8 +221,8 @@ export class OrdersResource extends Resource {
    * order seen) when `timeoutMs` passes, PaxWaitAbortedError when `signal` aborts. Transient
    * failures (429, 5xx, network errors) are retried at the poll interval; any other error is thrown.
    */
-  async waitForFill(order: string | { order_id?: unknown; orderId?: unknown; id?: unknown }, o: WaitForFillOptions = {}): Promise<WaitForFillResult> {
-    const id = typeof order === "string" ? order : String(order?.order_id ?? order?.orderId ?? order?.id ?? "");
+  async waitForFill(order: string | PlacedOrder, o: WaitForFillOptions = {}): Promise<WaitForFillResult> {
+    const id = placedOrderId(order);
     if (!id) throw new Error("waitForFill: an order id (or the result of place()) is required");
     const until = o.until ?? "final";
     const intervalMs = Math.max(250, o.pollIntervalMs ?? (o.ws ? 10_000 : 2_000));

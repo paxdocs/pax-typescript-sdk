@@ -8,6 +8,7 @@
 - `markets.waitForSettlement(id, { timeoutMs, pollIntervalMs, signal })`: polls `GET /v1/markets/{id}/resolution` until `status` is `settled` and returns it.
 - `PaxWaitTimeoutError` (code `WAIT_TIMEOUT`, `last` = last state read) and `PaxWaitAbortedError` (code `WAIT_ABORTED`). Both waits keep going through 429, 5xx and network errors (`isTransientWaitError`); any other error is thrown.
 - `orders.list()` takes `status` (one or a list), `marketId`, `fromMs`, `toMs` and `cursor`; `OrderList.next_cursor` is set when the page is full.
+- `orders.place()` is typed: it resolves to `PlacedOrder` (`order_id`, `status`, `filled_size`, ...) instead of `unknown`, so its result can be passed straight to `waitForFill`.
 - `normalizeOrderStatus()`: one lower-case spelling per state (`PARTIAL` and `partially_filled` -> `partially_filled`, `canceled` -> `cancelled`).
 
 ## v3.3.4 — 2026-11-30
