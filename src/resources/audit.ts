@@ -792,18 +792,41 @@ function fieldsMatchCanonicalImpl(event: Partial<AuditEvent>, options: { require
 }
 
 const ISO_RE = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:?\d{2})$/;
-/** Milliseconds since the epoch for an ISO-8601 timestamp, sub-millisecond digits truncated. */
-function isoToMs(text: string): number | null {
+/**
+ * Milliseconds since the epoch for an ISO-8601 timestamp, sub-millisecond digits truncated.
+ * Every component must be in range (year 0001-9999, a real calendar day, hour 0-23, minute and
+ * second 0-59, offset hours 0-23 and minutes 0-59); anything else is null. Date.UTC would roll
+ * month 13 into next January and read years 0-99 as 1900-1999, so it is not used. Same rules as
+ * the Python SDK's _iso_to_ms.
+ */
+export function isoToMs(text: string): number | null {
+  if (typeof text !== "string") return null;
   const m = ISO_RE.exec(text);
   if (!m) return null;
-  const [, y, mo, d, h, mi, se, frac = "", zone] = m;
-  let ms = Date.UTC(+y!, +mo! - 1, +d!, +h!, +mi!, +se!) + Number((frac + "000").slice(0, 3));
+  const [, ys, mos, ds, hs, mis, ses, frac = "", zone] = m;
+  const y = +ys!, mo = +mos!, d = +ds!, h = +hs!, mi = +mis!, se = +ses!;
+  if (y < 1 || mo < 1 || mo > 12 || d < 1 || d > daysInMonth(y, mo)) return null;
+  if (h > 23 || mi > 59 || se > 59) return null;
+  let offMin = 0;
   if (zone !== "Z") {
     const z = zone!.replace(":", "");
-    const off = (Number(z.slice(1, 3)) * 60 + Number(z.slice(3, 5))) * 60000;
-    ms -= z[0] === "+" ? off : -off;
+    const zh = Number(z.slice(1, 3)), zm = Number(z.slice(3, 5));
+    if (zh > 23 || zm > 59) return null;
+    offMin = (z[0] === "+" ? 1 : -1) * (zh * 60 + zm);
   }
-  return Number.isFinite(ms) ? ms : null;
+  // Days from 1970-01-01 to y-mo-d (proleptic Gregorian), exact for every year 1-9999.
+  const yy = mo <= 2 ? y - 1 : y;
+  const era = Math.floor(yy / 400);
+  const yoe = yy - era * 400;
+  const doy = Math.floor((153 * (mo + (mo > 2 ? -3 : 9)) + 2) / 5) + d - 1;
+  const doe = yoe * 365 + Math.floor(yoe / 4) - Math.floor(yoe / 100) + doy;
+  const days = era * 146097 + doe - 719468;
+  return ((days * 24 + h) * 60 + mi - offMin) * 60000 + se * 1000 + Number((frac + "000").slice(0, 3));
+}
+
+function daysInMonth(y: number, mo: number): number {
+  if (mo === 2) return (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0 ? 29 : 28;
+  return mo === 4 || mo === 6 || mo === 9 || mo === 11 ? 30 : 31;
 }
 
 /** Path segments are interpolated into URLs: only a non-negative safe integer is accepted. */

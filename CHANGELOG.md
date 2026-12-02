@@ -1,5 +1,10 @@
 # @predictasiax/api Changelog
 
+## v3.4.1 — 2026-12-02
+
+### Security
+- `verifyEvent`, `verifyChain` and `fieldsMatchCanonical`: the `created_at_ms` binding rejects a `created_at` with an out-of-range component (month 00 or 13, a day the month does not have, hour 24, minute or second 60, offset hour above 23 or minute above 59, year 0000). The conversion used `Date.UTC`, which rolled such values into a neighbouring date, so a `created_at_ms` for a date that does not exist was accepted; it also read years 0001-0099 as 1901-1999. Both SDKs now give the same verdict on the shared vectors in `tests/fixtures/iso_to_ms_vectors.json` (Python `pax-api` 3.3.2).
+
 ## v3.4.0 — 2026-12-01
 
 ### Added
