@@ -1,5 +1,10 @@
 # @predictasiax/api Changelog
 
+## v3.4.2 — 2026-12-05
+
+### Changed
+- Package links: questions and bug reports go to support@predictasiax.com. No code changes.
+
 ## v3.4.1 — 2026-12-02
 
 ### Security

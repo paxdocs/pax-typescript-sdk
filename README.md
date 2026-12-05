@@ -388,19 +388,9 @@ Report vulnerabilities as described in <https://predictasiax.com/.well-known/sec
 
 ---
 
-## Contributing
+## Support
 
-Issues + PRs welcome at <https://github.com/predictasiax/pax-typescript-sdk>.
-
-```bash
-git clone https://github.com/predictasiax/pax-typescript-sdk
-cd pax-typescript-sdk
-npm install
-npm test
-npm run build
-```
-
----
+Questions and bug reports: <mailto:support@predictasiax.com>.
 
 ## License
 

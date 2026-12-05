@@ -1,6 +1,6 @@
 {
   "name": "@predictasiax/api",
-  "version": "3.4.1",
+  "version": "3.4.2",
   "description": "Official TypeScript SDK for the PredictAsiaX Trader Track API — Asia-native prediction market exchange. REST + WebSocket + HMAC 5-header signing + deterministic market IDs + envelope response + public Merkle audit-proof helper.",
   "keywords": [
     "predictasiax",
@@ -19,12 +19,8 @@
   "license": "MIT",
   "author": "PredictAsiaX <support@predictasiax.com>",
   "homepage": "https://predictasiax.com/developer",
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/predictasiax/pax-typescript-sdk.git"
-  },
   "bugs": {
-    "url": "https://github.com/predictasiax/pax-typescript-sdk/issues"
+    "email": "support@predictasiax.com"
   },
   "engines": {
     "node": ">=18"
