@@ -3,7 +3,7 @@
  * (https://api.predictasiax.com).
  *
  * Docs: https://docs.predictasiax.com
- * Repository: https://github.com/predictasiax/pax-typescript-sdk
+ * Repository: https://github.com/paxdocs/pax-typescript-sdk
  */
 
 // Client
