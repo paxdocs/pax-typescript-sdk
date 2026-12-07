@@ -169,6 +169,51 @@ const c = AuditResource.verifyChain(events);
 
 Payload numbers are compared against `canonical` as exact decimals, so two amounts that differ only past double precision do not match.
 
+### Webhooks (v3.5+)
+
+```ts
+import { PaxClient, constructWebhookEvent } from "@predictasiax/api";
+
+const pax = new PaxClient({ apiKey: process.env.PAX_KEY });
+const wh = await pax.webhooks.create({ appId: "app_...", url: "https://example.com/pax", events: ["deposit.credited", "settlement.credited", "app.connection.created"] });
+// store wh.signing_secret now: it is shown once
+
+// in your handler, with the raw body (express.raw):
+const event = await constructWebhookEvent(req.body, req.get("X-PAX-Signature"), [process.env.PAX_WHSEC_CURRENT!, process.env.PAX_WHSEC_PREVIOUS ?? ""]);
+```
+
+### Connect a user from a bot, CLI or agent (v3.5+)
+
+```ts
+const req = await pax.connect.startDevice({ clientId: "app_...", scope: ["trade", "read_positions"] });
+// show req.verification_uri_complete to the user (a link or a QR code)
+const conn = await pax.connect.waitForConnection(req);          // resolves when the user approves
+await pax.orders.place({ marketId: "hadjar-f1-2026", side: "yes", price: "0.05", size: "10", onBehalfOf: conn.account_ref });
+```
+
+### Public data (v3.5+, no key)
+
+```ts
+const pub = new PaxClient();
+const name = "<public name>";                                     // e.g. from pub.leaderboard.traders()
+await pub.traders.retrieve(name);                                  // public profile by public name
+await pub.traders.trades(name, { limit: 100 });
+const manifest = await pub.data.exports();                       // daily CSV.gz files
+const gz = await pub.data.download("trades", manifest.files[0].date);
+await pub.leaderboard.traders({ window: "weekly", dimension: "pnl" });
+```
+
+### Builder fee, price alerts, standing (v3.5+)
+
+```ts
+await pax.builderFee.retrieve();                                 // current, scheduled, limits
+await pax.builderFee.schedule({ takerBps: 25, makerBps: 10 });   // takes effect after the notice period
+await pax.builderFee.earnings({ days: 30 });
+await pax.priceAlerts.create({ marketId: "hadjar-f1-2026", condition: "above", price: "0.10" });
+await pax.builder.tierProgress();
+await pax.request("GET", "/v1/markets/movers");                  // any other endpoint
+```
+
 ---
 
 ## Pagination

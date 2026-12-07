@@ -77,6 +77,18 @@ export { SettleResource } from "./resources/settle.js";
 export { SandboxResource, SandboxKeysResource, ApplyResource } from "./resources/sandbox.js";
 export type { SandboxKeyMintParams, ApplyCreateParams } from "./resources/sandbox.js";
 export { GrantsResource } from "./resources/grants.js";
+export {
+  WebhooksResource, ConnectResource, TradersResource, DataResource, BuilderFeeResource,
+  PriceAlertsResource, LeaderboardResource, BuilderResource,
+} from "./resources/platform.js";
+export type {
+  WebhookEventType, CreateWebhookParams, ConnectScope, DeviceRequest, AppConnection, DevicePoll,
+  WaitForConnectionOptions, ExportFile, ExportManifest, CreatePriceAlertParams,
+} from "./resources/platform.js";
+export {
+  verifyWebhookSignature, constructWebhookEvent, parseWebhookSignatureHeader, PaxWebhookSignatureError,
+} from "./webhook-verify.js";
+export type { VerifyWebhookOptions, WebhookEvent } from "./webhook-verify.js";
 
 // Domain types
 export type {

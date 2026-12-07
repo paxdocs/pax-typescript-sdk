@@ -31,6 +31,10 @@ export interface PlaceOrderParams {
    */
   clientOrderId?: string;
   fundingMode?: string;
+  /** Subaccount slot 1-63 of your account (0 / omitted = the main account). */
+  subaccountSlot?: number;
+  /** Account reference (pxu_...) of a user who connected your app with the trade scope. */
+  onBehalfOf?: string;
 }
 
 export interface ListOrdersParams {
@@ -45,6 +49,9 @@ export interface ListOrdersParams {
   toMs?: number;
   /** `next_cursor` of the previous page. */
   cursor?: string;
+  subaccountSlot?: number;
+  /** A connected user's account reference (pxu_...). */
+  onBehalfOf?: string;
 }
 
 export type OrderListStatus = "open" | "partially_filled" | "filled" | "cancelled" | "expired" | "rejected";
@@ -146,6 +153,8 @@ function toWire(p: PlaceOrderParams): Record<string, unknown> {
     client_order_id: p.clientOrderId ?? newClientOrderId(),
   };
   if (p.fundingMode !== undefined) body.funding_mode = p.fundingMode;
+  if (p.subaccountSlot !== undefined) body.subaccount_slot = p.subaccountSlot;
+  if (p.onBehalfOf !== undefined) body.on_behalf_of = p.onBehalfOf;
   return body;
 }
 
@@ -192,6 +201,8 @@ export class OrdersResource extends Resource {
       from_ms: params.fromMs,
       to_ms: params.toMs,
       cursor: params.cursor,
+      subaccount_slot: params.subaccountSlot,
+      on_behalf_of: params.onBehalfOf,
     };
     return this._apiPromise<OrderList>(() =>
       this._http.request<Envelope<OrderList>>("GET", "/v1/orders", query, undefined, opts),
@@ -208,6 +219,14 @@ export class OrdersResource extends Resource {
   cancel(orderId: string, opts?: RequestOptions): APIPromise<unknown> {
     return this._apiPromise<unknown>(() =>
       this._http.request<Envelope<unknown>>("DELETE", `/v1/orders/${encodeURIComponent(orderId)}`, undefined, undefined, opts),
+    );
+  }
+
+  /** Cancel an order of a subaccount slot or of a connected user (on_behalf_of). */
+  cancelFor(orderId: string, account: { subaccountSlot?: number; onBehalfOf?: string }, opts?: RequestOptions): APIPromise<unknown> {
+    const query: QueryParams = { subaccount_slot: account.subaccountSlot, on_behalf_of: account.onBehalfOf };
+    return this._apiPromise<unknown>(() =>
+      this._http.request<Envelope<unknown>>("DELETE", `/v1/orders/${encodeURIComponent(orderId)}`, query, undefined, opts),
     );
   }
 

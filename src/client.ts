@@ -28,6 +28,11 @@ import { OrdersResource } from "./resources/orders.js";
 import { ApplyResource, SandboxKeysResource, SandboxResource } from "./resources/sandbox.js";
 import { SettleResource } from "./resources/settle.js";
 import { TemplatesResource } from "./resources/templates.js";
+import {
+  BuilderFeeResource, BuilderResource, ConnectResource, DataResource, LeaderboardResource,
+  PriceAlertsResource, TradersResource, WebhooksResource,
+} from "./resources/platform.js";
+import type { QueryParams } from "./http.js";
 import type { RequestOptions } from "./request-options.js";
 import type { Envelope, HealthStatus } from "./types.js";
 
@@ -48,6 +53,14 @@ export class PaxClient {
   readonly fees: FeesResource;               // v2.1+: GET /v1/fees/estimate
   readonly audit: AuditResource;             // v2.2+: public Merkle chain verifier (no-auth)
   readonly settle: SettleResource;           // v2.4+: claim accrued fee revenue
+  readonly webhooks: WebhooksResource;       // v3.5+: endpoints, deliveries, test, rotate
+  readonly connect: ConnectResource;         // v3.5+: device flow (bots, CLIs, agents)
+  readonly traders: TradersResource;         // v3.5+: public trader profiles
+  readonly data: DataResource;               // v3.5+: daily public CSV exports
+  readonly builderFee: BuilderFeeResource;   // v3.5+: your fee, earnings, approvals
+  readonly priceAlerts: PriceAlertsResource; // v3.5+: one-shot alerts -> webhooks
+  readonly leaderboard: LeaderboardResource; // v3.5+: public leaderboard, largest trades
+  readonly builder: BuilderResource;         // v3.5+: tier progress, leaderboard rank
 
   constructor(opts: PaxClientOptions = {}) {
     this._http = new HttpClient(opts);
@@ -62,6 +75,29 @@ export class PaxClient {
     this.fees = new FeesResource(this._http);
     this.audit = new AuditResource(this._http);
     this.settle = new SettleResource(this._http);
+    this.webhooks = new WebhooksResource(this._http);
+    this.connect = new ConnectResource(this._http);
+    this.traders = new TradersResource(this._http);
+    this.data = new DataResource(this._http);
+    this.builderFee = new BuilderFeeResource(this._http);
+    this.priceAlerts = new PriceAlertsResource(this._http);
+    this.leaderboard = new LeaderboardResource(this._http);
+    this.builder = new BuilderResource(this._http);
+  }
+
+  /**
+   * Any endpoint of the API reference, with the client's auth, retries and idempotency.
+   * Resolves the envelope's `data`.
+   *
+   * @example
+   *     await pax.request("GET", "/v1/markets/movers", { query: { window: "24h" } });
+   */
+  request<T = unknown>(method: string, path: string, o: { query?: QueryParams; body?: unknown } = {}, opts?: RequestOptions): APIPromise<T> {
+    return new APIPromise<T>(async () => {
+      const raw = await this._http.request<Envelope<T>>(method.toUpperCase(), path, o.query, o.body, opts);
+      const data = (raw.body?.data ?? raw.body) as T;
+      return { data, response: raw.response };
+    });
   }
 
   get baseUrl(): string { return this._http.baseUrl; }

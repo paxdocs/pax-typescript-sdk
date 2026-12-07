@@ -1,5 +1,19 @@
 # @predictasiax/api Changelog
 
+## v3.5.0 — 2026-12-07
+
+### Added
+- `verifyWebhookSignature(rawBody, header, secrets, { toleranceMs })` and `constructWebhookEvent(...)`: check `X-PAX-Signature` (HMAC-SHA256 over `<t>.<raw_body>`, any matching `v1=` accepted, so both secrets work during the 24h rotation grace) and parse the event. `parseWebhookSignatureHeader()`, `PaxWebhookSignatureError`.
+- `webhooks`: `list`, `create`, `retrieve`, `update`, `disable`, `rotateSecret`, `deliveries`, `replay`, `test`, `events`. `WebhookEventType` lists the 13 event types, including the new `market.created`, `app.connection.created`, `app.connection.revoked`, `settlement.credited`, `deposit.credited` and `deposit.reversed`.
+- `connect`: connect a user from a bot, CLI or agent with no web page of its own. `startDevice({ clientId, scope })` returns a predictasiax.com consent link to show (`verification_uri_complete`) and a `device_code`; `waitForConnection(request)` polls `POST /v1/connect/device/token` until the user approves and resolves the connection (`account_ref` pxu_...), or throws `ACCESS_DENIED` / `DEVICE_REQUEST_EXPIRED`. `pollDevice()` polls once.
+- `orders.place()` and `orders.list()` take `onBehalfOf` (a connected user's `pxu_...`) and `subaccountSlot`; `orders.cancelFor(orderId, { onBehalfOf | subaccountSlot })`.
+- `traders.retrieve(name)` and `traders.trades(name, { limit })`: public trader profiles by public name (`GET /v1/traders/{name}`).
+- `data.exports()` and `data.download(kind, date)`: the daily public files (`trades` of each UTC day, `markets` at the end of each day) as gzip-compressed CSV.
+- `builderFee`: `retrieve`, `retrieveFor(builderId)`, `schedule({ takerBps, makerBps })`, `cancelPending`, `earnings`, `ledger`, and the account side `approvals`, `approve`, `revokeApproval`.
+- `priceAlerts`: `list`, `create`, `retrieve`, `cancel` (one-shot alerts that fire `price.alert.triggered`).
+- `leaderboard.traders()` and `leaderboard.largestTrades()`; `builder.me()`, `builder.tierProgress()`, `builder.leaderboardRank()`.
+- `client.request(method, path, { query, body })`: any endpoint of the API reference with the client's auth, retries and idempotency.
+
 ## v3.4.2 — 2026-12-05
 
 ### Changed
