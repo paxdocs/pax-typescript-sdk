@@ -101,4 +101,14 @@ describe("resources", () => {
     const { pax } = mockClient(() => ({ status: 403, json: { ok: false, error: { code: "ACCESS_DENIED", message: "the user declined the connection" } } }));
     await expect(pax.connect.waitForConnection({ device_code: "pxdc_x" })).rejects.toMatchObject({ code: "ACCESS_DENIED" });
   });
+  it("place sends action and order_type, and no price for a market order", async () => {
+    const { pax, calls } = mockClient(() => ({ json: { ok: true, data: { order_id: "o1" } } }));
+    await pax.orders.place({ marketId: "m1", side: "yes", action: "sell", orderType: "ioc", price: "0.6", size: "5" });
+    await pax.orders.place({ marketId: "m1", side: "no", orderType: "market", size: "3" });
+    expect(calls[0].body).toMatchObject({ action: "sell", order_type: "ioc", price: "0.6" });
+    expect(calls[1].body).toMatchObject({ order_type: "market" });
+    expect((calls[1].body as Record<string, unknown>).price).toBeUndefined();
+    expect(() => pax.orders.place({ marketId: "m1", side: "yes", orderType: "market", price: "0.5", size: "1" })).toThrow();
+    expect(() => pax.orders.place({ marketId: "m1", side: "yes", size: "1" })).toThrow();
+  });
 });

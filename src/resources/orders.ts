@@ -19,10 +19,18 @@ import { isTransientWaitError, waitLoop } from "../wait.js";
 
 export interface PlaceOrderParams {
   marketId: string;
-  /** The outcome to buy. */
+  /** The outcome. */
   side: "yes" | "no";
-  /** Limit price, 0.01..0.99. */
-  price: Decimal | number;
+  /** "buy" (default) opens or adds to the outcome; "sell" sells shares of it you hold. */
+  action?: "buy" | "sell";
+  /**
+   * "limit" (default) rests until filled or cancelled; "market" fills what the book offers now and
+   * takes no price; "ioc" / "fok" fill now within the price (partly / all or nothing); "post_only"
+   * is rejected instead of taking liquidity.
+   */
+  orderType?: "limit" | "market" | "ioc" | "fok" | "post_only";
+  /** Limit price, 0.0001..0.9999. Required except for orderType "market", which must omit it. */
+  price?: Decimal | number;
   /** Shares, > 0. */
   size: Decimal | number;
   /**
@@ -144,14 +152,25 @@ function newClientOrderId(): string {
 
 function toWire(p: PlaceOrderParams): Record<string, unknown> {
   const side = String(p.side).toLowerCase();
-  if (side !== "yes" && side !== "no") throw new Error("side must be 'yes' or 'no' (the outcome to buy)");
+  if (side !== "yes" && side !== "no") throw new Error("side must be 'yes' or 'no' (the outcome)");
+  const action = p.action === undefined ? undefined : String(p.action).toLowerCase();
+  if (action !== undefined && action !== "buy" && action !== "sell") throw new Error("action must be 'buy' or 'sell'");
+  const orderType = p.orderType === undefined ? undefined : String(p.orderType).toLowerCase();
+  if (orderType !== undefined && !["limit", "market", "ioc", "fok", "post_only"].includes(orderType)) {
+    throw new Error("orderType must be limit, market, ioc, fok or post_only");
+  }
+  const isMarket = orderType === "market";
+  if (isMarket && p.price !== undefined) throw new Error("a market order takes no price (use orderType 'ioc' to bound the fill)");
+  if (!isMarket && (p.price === undefined || p.price === null)) throw new Error("price is required unless orderType is 'market'");
   const body: Record<string, unknown> = {
     market_id: p.marketId,
     side,
-    price: String(p.price),
     size: String(p.size),
     client_order_id: p.clientOrderId ?? newClientOrderId(),
   };
+  if (!isMarket) body.price = String(p.price);
+  if (action !== undefined) body.action = action;
+  if (orderType !== undefined) body.order_type = orderType;
   if (p.fundingMode !== undefined) body.funding_mode = p.fundingMode;
   if (p.subaccountSlot !== undefined) body.subaccount_slot = p.subaccountSlot;
   if (p.onBehalfOf !== undefined) body.on_behalf_of = p.onBehalfOf;

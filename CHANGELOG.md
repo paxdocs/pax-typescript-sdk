@@ -3,6 +3,7 @@
 ## v3.5.0 — 2026-12-07
 
 ### Added
+- `orders.place` / `placeBatch` take `action` (`"buy"`, default, or `"sell"`) and `orderType` (`"limit"`, default, `"market"`, `"ioc"`, `"fok"`, `"post_only"`), as `POST /v1/orders` accepts. `price` is optional and must be omitted for a market order. Before 3.5.0 the SDK could only place limit buys.
 - `verifyWebhookSignature(rawBody, header, secrets, { toleranceMs })` and `constructWebhookEvent(...)`: check `X-PAX-Signature` (HMAC-SHA256 over `<t>.<raw_body>`, any matching `v1=` accepted, so both secrets work during the 24h rotation grace) and parse the event. `parseWebhookSignatureHeader()`, `PaxWebhookSignatureError`.
 - `webhooks`: `list`, `create`, `retrieve`, `update`, `disable`, `rotateSecret`, `deliveries`, `replay`, `test`, `events`. `WebhookEventType` lists the 13 event types, including the new `market.created`, `app.connection.created`, `app.connection.revoked`, `settlement.credited`, `deposit.credited` and `deposit.reversed`.
 - `connect`: connect a user from a bot, CLI or agent with no web page of its own. `startDevice({ clientId, scope })` returns a predictasiax.com consent link to show (`verification_uri_complete`) and a `device_code`; `waitForConnection(request)` polls `POST /v1/connect/device/token` until the user approves and resolves the connection (`account_ref` pxu_...), or throws `ACCESS_DENIED` / `DEVICE_REQUEST_EXPIRED`. `pollDevice()` polls once.
