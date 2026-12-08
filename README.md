@@ -197,7 +197,9 @@ await pax.orders.place({ marketId: "hadjar-f1-2026", side: "yes", price: "0.05",
 const pub = new PaxClient();
 const name = "<public name>";                                     // e.g. from pub.leaderboard.traders()
 await pub.traders.retrieve(name);                                  // public profile by public name
-await pub.traders.trades(name, { limit: 100 });
+await pub.traders.trades(name, { limit: 100, side: "yes" });          // one page; next_cursor continues
+for await (const t of pub.traders.iterTrades(name, { role: "maker" })) console.log(t.side, t.notional_usdt);
+await pub.traders.positions(name, { sort: "pnl" });                 // summary + positions
 const manifest = await pub.data.exports();                       // daily CSV.gz files
 const gz = await pub.data.download("trades", manifest.files[0].date);
 await pub.leaderboard.traders({ window: "weekly", dimension: "pnl" });

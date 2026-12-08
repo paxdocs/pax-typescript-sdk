@@ -5,7 +5,7 @@
  *                 replay, test; GET /v1/webhook-events (outbox of your events)
  *   connect       POST /v1/connect/device + /v1/connect/device/token (connect a user from a bot,
  *                 CLI or agent: show a link, poll until the user approves)
- *   traders       GET /v1/traders/{name}, GET /v1/traders/{name}/trades (public)
+ *   traders       GET /v1/traders/{name}, GET /v1/traders/{name}/trades, GET /v1/traders/{name}/positions (public)
  *   data          GET /v1/data/exports + daily CSV.gz files (public)
  *   builderFee    GET/PUT /v1/builders/me/fee, DELETE /fee/pending, fee-earnings, fee-ledger,
  *                 GET /v1/builders/{id}/fee (public), /v1/builder-fee-approvals
@@ -172,14 +172,64 @@ export class ConnectResource extends Resource {
 
 // ─── traders (public) ────────────────────────────────────────────────────────
 
+/** Filters of `traders.trades` / `traders.iterTrades` (v3.5.1). */
+export interface TraderTradesFilter {
+  /** One market (or fast round) id. */
+  market_id?: string;
+  /** The trader's side: "yes" or "no". */
+  side?: "yes" | "no" | "YES" | "NO";
+  /** "taker" or "maker": the trader's side of the match. */
+  role?: "taker" | "maker";
+  /** Unix ms, inclusive. */
+  since_ms?: number;
+  /** Unix ms, exclusive. */
+  until_ms?: number;
+  /** Minimum notional in USDT. */
+  min_notional?: number | string;
+}
+export interface TraderTradesParams extends TraderTradesFilter {
+  /** 1-500, default 100. */
+  limit?: number;
+  /** `next_cursor` of the previous page (same filters). */
+  cursor?: string;
+}
+export interface TraderPositionsParams {
+  /** 1-500, default 100. */
+  limit?: number;
+  offset?: number;
+  /** "value" (default), "pnl", "shares" or "recent". */
+  sort?: "value" | "pnl" | "shares" | "recent";
+}
+
 export class TradersResource extends Resource {
   /** A trader's public profile by public name: stats, most traded market, P&L series. */
   retrieve(name: string, opts?: RequestOptions): APIPromise<Obj> {
     return this._apiPromise(() => this._http.request<Envelope<Obj>>("GET", `/v1/traders/${seg(name)}`, undefined, undefined, opts));
   }
-  /** That trader's trades, newest first (limit 1-500, default 100). */
-  trades(name: string, params: { limit?: number } = {}, opts?: RequestOptions): APIPromise<Obj> {
-    return this._apiPromise(() => this._http.request<Envelope<Obj>>("GET", `/v1/traders/${seg(name)}/trades`, params as QueryParams, undefined, opts));
+  /**
+   * One page of that trader's trades, newest first, each with its `role`. `next_cursor` is set
+   * while older trades remain: pass it back as `cursor` with the same filters.
+   */
+  trades(name: string, params: TraderTradesParams = {}, opts?: RequestOptions): APIPromise<Obj> {
+    const q: QueryParams = { ...(params as QueryParams) };
+    if (params.min_notional !== undefined) q.min_notional = String(params.min_notional);
+    return this._apiPromise(() => this._http.request<Envelope<Obj>>("GET", `/v1/traders/${seg(name)}/trades`, q, undefined, opts));
+  }
+  /** Every trade of that trader, newest first, page by page. */
+  async *iterTrades(name: string, filter: TraderTradesFilter & { pageSize?: number } = {}, opts?: RequestOptions): AsyncGenerator<Obj> {
+    const { pageSize, ...f } = filter;
+    let cursor: string | undefined;
+    for (;;) {
+      const page = (await this.trades(name, { ...f, limit: pageSize ?? 500, cursor }, opts)) as { trades?: Obj[]; next_cursor?: string | null };
+      for (const t of page.trades ?? []) yield t;
+      const next = page.next_cursor;
+      if (!next) return;
+      cursor = next;
+    }
+  }
+  /** That trader's positions valued at the public price: `summary` (all of them) and `positions` (one page). */
+  positions(name: string, params: TraderPositionsParams = {}, opts?: RequestOptions): APIPromise<Obj> {
+    return this._apiPromise(() => this._http.request<Envelope<Obj>>("GET", `/v1/traders/${seg(name)}/positions`, params as QueryParams, undefined, opts));
   }
 }
 

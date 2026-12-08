@@ -84,6 +84,7 @@ export {
 export type {
   WebhookEventType, CreateWebhookParams, ConnectScope, DeviceRequest, AppConnection, DevicePoll,
   WaitForConnectionOptions, ExportFile, ExportManifest, CreatePriceAlertParams,
+  TraderTradesFilter, TraderTradesParams, TraderPositionsParams,
 } from "./resources/platform.js";
 export {
   verifyWebhookSignature, constructWebhookEvent, parseWebhookSignatureHeader, PaxWebhookSignatureError,

@@ -1,5 +1,11 @@
 # @predictasiax/api Changelog
 
+## v3.5.1 — 2026-12-08
+
+### Added
+- `traders.trades(name, params)` pages through a trader's full history: `cursor` (the previous page's `next_cursor`) and filters `market_id`, `side`, `role` (`"taker"` / `"maker"`), `since_ms`, `until_ms`, `min_notional`. `traders.iterTrades(name, filter)` is an async iterator over every trade.
+- `traders.positions(name, { limit, offset, sort })`: `GET /v1/traders/{name}/positions`, the trader's positions with their value, unrealized P&L and status, and a summary over all of them.
+
 ## v3.5.0 — 2026-12-07
 
 ### Added
